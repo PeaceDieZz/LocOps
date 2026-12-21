@@ -112,8 +112,6 @@ if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
         echo "TAURI_SIGNING_PRIVATE_KEY was set, but updater signature '$SIG_FILE' was not generated" >&2
         exit 1
     fi
-    DEST_SIG="$OUT_DIR/LocOps-$VERSION-linux-amd64.deb.sig"
-    cp -f "$SIG_FILE" "$DEST_SIG"
     node -e '
       const fs = require("fs");
       const [latestPath, version, sigPath] = process.argv.slice(1);
@@ -129,7 +127,7 @@ if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
       manifest.platforms = manifest.platforms || {};
       manifest.platforms["linux-x86_64-deb"] = { signature: sig, url };
       fs.writeFileSync(latestPath, JSON.stringify(manifest, null, 2));
-    ' "$OUT_DIR/latest.json" "$VERSION" "$DEST_SIG"
+    ' "$OUT_DIR/latest.json" "$VERSION" "$SIG_FILE"
 else
     echo "[INFO] TAURI_SIGNING_PRIVATE_KEY not set — skipping updater .sig and latest.json generation."
 fi
@@ -145,7 +143,7 @@ tar -C "$STAGE_TAR_DIR" -czf "$DEST_TAR" locops-desktop locops-helper locops.por
 echo "[5/5] Updating SHA256SUMS.txt..."
 (
     cd "$OUT_DIR"
-    find . -maxdepth 1 -type f ! -name "SHA256SUMS.txt" -printf "%f\0" | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+    find . -maxdepth 1 -type f ! -name "SHA256SUMS.txt" ! -name "*.sig" -printf "%f\0" | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS.txt
 )
 
 echo ""

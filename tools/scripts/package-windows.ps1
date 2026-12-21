@@ -280,6 +280,7 @@ try {
         }
         $sigText = (Get-Content -Raw -Path $destSig).Trim()
         Write-LatestManifest -OutDir $outDir -Version $version -SignatureText $sigText -PlatformKeys @("windows-x86_64", "windows-x86_64-nsis")
+        Remove-Item -Path $destSig -Force -ErrorAction SilentlyContinue
     }
 
     if (-not $hasSigningKey) {
@@ -311,7 +312,7 @@ try {
 
     Write-Host "[6/6] Updating SHA256SUMS.txt..." -ForegroundColor Cyan
     $sumLines = Get-ChildItem -Path $outDir -File |
-        Where-Object { $_.Name -ne "SHA256SUMS.txt" } |
+        Where-Object { $_.Name -ne "SHA256SUMS.txt" -and $_.Extension -ne ".sig" } |
         Sort-Object Name |
         ForEach-Object {
             $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
