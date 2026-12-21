@@ -1,0 +1,34 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "publisher": "LocOps",
+    "category": "DeveloperTool",
+    "shortDescription": "Local-first desktop manager for reverse proxies, TLS certificates, firewall rules, and Docker discovery.",
+    "longDescription": "LocOps is a local-first cross-platform desktop control room for orchestrating Caddy reverse-proxy routes, local domains and DNS diagnostics, local and custom HTTPS certificates, host firewall rules, read-only Docker container discovery, and encrypted configuration backups.",
+    "externalBin": ["binaries/locops-helper"],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      }
+    },
+    "linux": {
+      "deb": {
+        "section": "devel",
+        "priority": "optional",
+        "depends": ["libssl3"]
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEIxQjY5NEM5QkZDMkJBRTgKUldUb3VzSy95WlMyc2JwdnRQMDlCa1ZIeGZjUmJWbzZtK0V2a29CS2dJUHVDN21tUVZZMUFONEQK",
+      "endpoints": ["https://github.com/PeaceDieZz/LocOps/releases/latest/download/latest.json"],
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

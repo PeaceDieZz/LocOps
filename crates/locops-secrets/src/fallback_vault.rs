@@ -1,0 +1,704 @@
+//! Encrypted file-based SecretStore vault using Argon2id KDF (V2) and AES-256-GCM.
+
+use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+
+use aes_gcm::aead::{Aead, KeyInit, OsRng, Payload};
+use aes_gcm::{Aes256Gcm, Key, Nonce};
+use argon2::{Algorithm, Argon2, Params, Version};
+use locops_core::domain::app_error::AppError;
+use locops_core::domain::secrets::{SecretRef, SecretStoreHealth, SecretValue};
+use locops_core::ports::secrets::SecretStorePort;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+pub const VAULT_MAGIC_V1: &[u8; 16] = b"LOCOPS_VAULT_V1\0";
+pub const VAULT_MAGIC_V2: &[u8; 16] = b"LOCOPS_VAULT_V2\0";
+const SALT_SIZE: usize = 16;
+const NONCE_SIZE: usize = 12;
+const ARGON2_M_COST_KIB: u32 = 19_456;
+const ARGON2_T_COST: u32 = 2;
+const ARGON2_P_COST: u32 = 1;
+
+#[derive(Debug, Clone)]
+enum KeyMaterial {
+    /// Direct 256-bit key (used for V2 Argon2id KDF and legacy V1 fallback read compatibility).
+    Raw32(Arc<Zeroizing<[u8; 32]>>),
+    /// User/system passphrase material processed strictly via V2 Argon2id KDF.
+    Passphrase(Arc<Zeroizing<Vec<u8>>>),
+}
+
+impl KeyMaterial {
+    fn as_kdf_input(&self) -> &[u8] {
+        match self {
+            Self::Raw32(k) => &k[..],
+            Self::Passphrase(p) => &p[..],
+        }
+    }
+
+    fn legacy_v1_key(&self) -> Option<&[u8; 32]> {
+        match self {
+            Self::Raw32(k) => Some(k),
+            Self::Passphrase(_) => None,
+        }
+    }
+}
+
+/// Serializable record stored within the encrypted file payload.
+#[derive(Debug, Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+struct StoredRecord {
+    namespace: String,
+    key: String,
+    description: Option<String>,
+    created_at_epoch_s: u64,
+    payload: Vec<u8>,
+}
+
+/// Fallback file-based secret vault protected by Argon2id + AES-256-GCM authenticated encryption.
+#[derive(Debug, Clone)]
+pub struct EncryptedFileVault {
+    vault_path: PathBuf,
+    key_material: KeyMaterial,
+    lock: Arc<RwLock<()>>,
+}
+
+impl EncryptedFileVault {
+    /// Creates a new encrypted vault at `vault_path` using a 256-bit key seed (writes V2 Argon2id,
+    /// and transparently reads legacy V1 vaults for seamless migration).
+    #[must_use]
+    pub fn new(vault_path: PathBuf, key: [u8; 32]) -> Self {
+        Self {
+            vault_path,
+            key_material: KeyMaterial::Raw32(Arc::new(Zeroizing::new(key))),
+            lock: Arc::new(RwLock::new(())),
+        }
+    }
+
+    /// Creates a new encrypted vault backed by a passphrase stretched via Argon2id + random 16-byte salt.
+    #[must_use]
+    pub fn new_with_passphrase(vault_path: PathBuf, passphrase: &[u8]) -> Self {
+        Self {
+            vault_path,
+            key_material: KeyMaterial::Passphrase(Arc::new(Zeroizing::new(passphrase.to_vec()))),
+            lock: Arc::new(RwLock::new(())),
+        }
+    }
+
+    /// Creates a new encrypted vault backed by a high-entropy random 256-bit local keyfile
+    /// stored adjacent to `vault_path` (`.key`) with `0o600` / restricted ACL permissions.
+    pub fn new_with_local_keyfile(vault_path: PathBuf) -> Result<Self, AppError> {
+        let key_path = vault_path.with_extension("key");
+        let mut key = Zeroizing::new([0u8; 32]);
+
+        if let Ok(meta) = fs::symlink_metadata(&key_path) {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(AppError::permission_denied(format!(
+                    "Vault keyfile '{}' must be a regular non-symlink file",
+                    key_path.display()
+                )));
+            }
+            let raw = Zeroizing::new(Self::read_restricted_file(&key_path)?);
+            if raw.len() != 32 {
+                return Err(AppError::platform(format!(
+                    "Invalid vault keyfile length at '{}' (expected 32 bytes, got {})",
+                    key_path.display(),
+                    raw.len()
+                )));
+            }
+            key.copy_from_slice(&raw);
+        } else {
+            if let Some(parent) = key_path.parent() {
+                if !parent.exists() {
+                    fs::create_dir_all(parent).map_err(|e| {
+                        AppError::platform(format!(
+                            "Failed creating vault key directory '{}': {e}",
+                            parent.display()
+                        ))
+                    })?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+                    }
+                }
+            }
+            OsRng.fill_bytes(&mut key[..]);
+            let tmp_key_path = Self::unique_temp_path(&key_path, "keytmp");
+            Self::write_restricted_file(&tmp_key_path, &key[..])?;
+            fs::rename(&tmp_key_path, &key_path).map_err(|e| {
+                let _ = fs::remove_file(&tmp_key_path);
+                AppError::platform(format!(
+                    "Failed committing vault keyfile '{}': {e}",
+                    key_path.display()
+                ))
+            })?;
+        }
+
+        Ok(Self::new(vault_path, *key))
+    }
+
+    /// Creates a legacy machine-bound encrypted vault (low entropy; retained only for test/legacy migration).
+    #[must_use]
+    pub fn new_with_machine_key(vault_path: PathBuf) -> Self {
+        tracing::warn!(
+            vault = %vault_path.display(),
+            "Using machine-bound fallback vault key derivation; prefer OS SecretStore or new_with_local_keyfile"
+        );
+        let key = Self::derive_machine_key();
+        Self::new(vault_path, key)
+    }
+
+    /// Derives a 256-bit master key seed bound to the local machine and user context.
+    #[must_use]
+    pub fn derive_machine_key() -> [u8; 32] {
+        let mut hasher = Sha256::new();
+        hasher.update(b"locops-vault-machine-key-v1:");
+
+        #[cfg(target_os = "windows")]
+        {
+            let username = std::env::var("USERNAME").unwrap_or_else(|_| "default_user".to_string());
+            let computer =
+                std::env::var("COMPUTERNAME").unwrap_or_else(|_| "default_host".to_string());
+            hasher.update(username.as_bytes());
+            hasher.update(b":");
+            hasher.update(computer.as_bytes());
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            let machine_id = fs::read_to_string("/etc/machine-id")
+                .or_else(|_| fs::read_to_string("/var/lib/dbus/machine-id"))
+                .unwrap_or_else(|_| "generic_linux_machine".to_string());
+            let user = std::env::var("USER").unwrap_or_else(|_| "default_user".to_string());
+            hasher.update(machine_id.trim().as_bytes());
+            hasher.update(b":");
+            hasher.update(user.as_bytes());
+        }
+
+        let result = hasher.finalize();
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&result);
+        key
+    }
+
+    fn unique_temp_path(base: &Path, suffix: &str) -> PathBuf {
+        let mut nonce = [0u8; 8];
+        OsRng.fill_bytes(&mut nonce);
+        let hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+        let parent = base.parent().unwrap_or_else(|| Path::new("."));
+        let stem = base.file_name().and_then(|n| n.to_str()).unwrap_or("vault");
+        parent.join(format!(".{stem}.{hex}.{suffix}"))
+    }
+
+    fn read_restricted_file(path: &Path) -> Result<Vec<u8>, AppError> {
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = opts.open(path).map_err(|e| {
+            AppError::platform(format!("Failed reading file {}: {e}", path.display()))
+        })?;
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut out).map_err(|e| {
+            AppError::platform(format!("Failed reading bytes from {}: {e}", path.display()))
+        })?;
+        Ok(out)
+    }
+
+    fn derive_v2_key(input: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, AppError> {
+        let params = Params::new(ARGON2_M_COST_KIB, ARGON2_T_COST, ARGON2_P_COST, Some(32))
+            .map_err(|e| AppError::platform(format!("Invalid Argon2id parameters: {e}")))?;
+        let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+        let mut out = Zeroizing::new([0u8; 32]);
+        argon2
+            .hash_password_into(input, salt, &mut out[..])
+            .map_err(|e| AppError::platform(format!("Argon2id key derivation failed: {e}")))?;
+        Ok(out)
+    }
+
+    /// Decrypts and reads all stored records from disk (supporting V2 Argon2id + AAD and legacy V1 migration).
+    fn load_records(&self) -> Result<HashMap<String, StoredRecord>, AppError> {
+        if !self.vault_path.exists() {
+            return Ok(HashMap::new());
+        }
+
+        let raw_data = fs::read(&self.vault_path).map_err(|e| {
+            AppError::platform(format!(
+                "Failed to read vault file {}: {e}",
+                self.vault_path.display()
+            ))
+        })?;
+
+        if raw_data.len() < VAULT_MAGIC_V1.len() + NONCE_SIZE {
+            return Err(AppError::platform("Corrupt vault file: invalid file size"));
+        }
+
+        let magic = &raw_data[..16];
+        let mut decrypted = if magic == VAULT_MAGIC_V2 {
+            let min_len = VAULT_MAGIC_V2.len() + SALT_SIZE + NONCE_SIZE;
+            if raw_data.len() < min_len {
+                return Err(AppError::platform(
+                    "Corrupt V2 vault file: truncated header",
+                ));
+            }
+            let header = &raw_data[..VAULT_MAGIC_V2.len() + SALT_SIZE];
+            let salt = &raw_data[VAULT_MAGIC_V2.len()..VAULT_MAGIC_V2.len() + SALT_SIZE];
+            let nonce_bytes = &raw_data
+                [VAULT_MAGIC_V2.len() + SALT_SIZE..VAULT_MAGIC_V2.len() + SALT_SIZE + NONCE_SIZE];
+            let ciphertext = &raw_data[min_len..];
+            let aes_key = Self::derive_v2_key(self.key_material.as_kdf_input(), salt)?;
+            let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&aes_key[..]));
+            let nonce = Nonce::from_slice(nonce_bytes);
+            cipher
+                .decrypt(
+                    nonce,
+                    Payload {
+                        msg: ciphertext,
+                        aad: header,
+                    },
+                )
+                .map_err(|_| {
+                    AppError::permission_denied(
+                        "Vault decryption failed: authentication tag mismatch or wrong key",
+                    )
+                })?
+        } else if magic == VAULT_MAGIC_V1 {
+            let raw_key = self.key_material.legacy_v1_key().ok_or_else(|| {
+                AppError::permission_denied(
+                    "Legacy V1 vault cannot be opened with V2 passphrase-only handle",
+                )
+            })?;
+            let nonce_bytes = &raw_data[VAULT_MAGIC_V1.len()..VAULT_MAGIC_V1.len() + NONCE_SIZE];
+            let ciphertext = &raw_data[VAULT_MAGIC_V1.len() + NONCE_SIZE..];
+            let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&raw_key[..]));
+            let nonce = Nonce::from_slice(nonce_bytes);
+            cipher.decrypt(nonce, ciphertext).map_err(|_| {
+                AppError::permission_denied(
+                    "Vault decryption failed: authentication tag mismatch or wrong key",
+                )
+            })?
+        } else {
+            return Err(AppError::platform("Invalid vault file magic header"));
+        };
+
+        let records: HashMap<String, StoredRecord> =
+            serde_json::from_slice(&decrypted).map_err(|e| {
+                decrypted.zeroize();
+                AppError::platform(format!("Failed to parse decrypted vault payload: {e}"))
+            })?;
+
+        decrypted.zeroize();
+        Ok(records)
+    }
+
+    /// Encrypts and writes all records to disk atomically in V2 Argon2id + AAD format (`0o600` on Unix).
+    fn save_records(&self, records: &HashMap<String, StoredRecord>) -> Result<(), AppError> {
+        let parent = self.vault_path.parent().unwrap_or_else(|| Path::new("."));
+        if !parent.exists() {
+            fs::create_dir_all(parent).map_err(|e| {
+                AppError::platform(format!(
+                    "Failed to create vault directory {}: {e}",
+                    parent.display()
+                ))
+            })?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            }
+        }
+
+        let mut json_bytes = serde_json::to_vec(records)
+            .map_err(|e| AppError::platform(format!("Failed to serialize vault records: {e}")))?;
+
+        let mut salt = [0u8; SALT_SIZE];
+        OsRng.fill_bytes(&mut salt);
+
+        let mut nonce_bytes = [0u8; NONCE_SIZE];
+        OsRng.fill_bytes(&mut nonce_bytes);
+
+        let mut header = [0u8; 16 + SALT_SIZE];
+        header[..16].copy_from_slice(VAULT_MAGIC_V2);
+        header[16..].copy_from_slice(&salt);
+
+        let aes_key = Self::derive_v2_key(self.key_material.as_kdf_input(), &salt)?;
+        let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&aes_key[..]));
+        let nonce = Nonce::from_slice(&nonce_bytes);
+
+        let ciphertext = cipher
+            .encrypt(
+                nonce,
+                Payload {
+                    msg: json_bytes.as_ref(),
+                    aad: &header,
+                },
+            )
+            .map_err(|e| {
+                json_bytes.zeroize();
+                AppError::platform(format!("Vault encryption error: {e}"))
+            })?;
+
+        json_bytes.zeroize();
+
+        let mut file_payload = Vec::with_capacity(header.len() + NONCE_SIZE + ciphertext.len());
+        file_payload.extend_from_slice(&header);
+        file_payload.extend_from_slice(&nonce_bytes);
+        file_payload.extend_from_slice(&ciphertext);
+
+        let temp_path = Self::unique_temp_path(&self.vault_path, "tmp");
+        Self::write_restricted_file(&temp_path, &file_payload)?;
+        file_payload.zeroize();
+
+        fs::rename(&temp_path, &self.vault_path).map_err(|e| {
+            let _ = fs::remove_file(&temp_path);
+            AppError::platform(format!(
+                "Failed to atomically commit vault file {}: {e}",
+                self.vault_path.display()
+            ))
+        })?;
+
+        Ok(())
+    }
+
+    fn write_restricted_file(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create_new(true).mode(0o600);
+            #[cfg(target_os = "linux")]
+            opts.custom_flags(libc::O_NOFOLLOW);
+
+            let mut file = opts.open(path).map_err(|e| {
+                AppError::platform(format!(
+                    "Failed to create vault file {}: {e}",
+                    path.display()
+                ))
+            })?;
+            file.write_all(bytes).map_err(|e| {
+                AppError::platform(format!("Failed writing vault file {}: {e}", path.display()))
+            })?;
+            file.sync_all().map_err(|e| {
+                AppError::platform(format!("Failed syncing vault file {}: {e}", path.display()))
+            })?;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|e| {
+                AppError::platform(format!(
+                    "Failed enforcing 0600 permissions on {}: {e}",
+                    path.display()
+                ))
+            })?;
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .map_err(|e| {
+                    AppError::platform(format!(
+                        "Failed to create vault file {}: {e}",
+                        path.display()
+                    ))
+                })?;
+            file.write_all(bytes).map_err(|e| {
+                AppError::platform(format!("Failed writing vault file {}: {e}", path.display()))
+            })?;
+            file.sync_all().map_err(|e| {
+                AppError::platform(format!("Failed syncing vault file {}: {e}", path.display()))
+            })?;
+            drop(file);
+
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                use std::process::Command;
+
+                let path_str = path.to_string_lossy().to_string();
+                let username = std::env::var("USERNAME").unwrap_or_default();
+                let mut cmd = Command::new("icacls.exe");
+                cmd.creation_flags(0x0800_0000);
+                let mut args = vec![
+                    path_str.as_str(),
+                    "/inheritance:r",
+                    "/grant:r",
+                    "SYSTEM:(F)",
+                    "/grant",
+                    "Administrators:(F)",
+                ];
+                let user_grant = if !username.is_empty() {
+                    format!("{username}:(F)")
+                } else {
+                    String::new()
+                };
+                if !user_grant.is_empty() {
+                    args.push("/grant");
+                    args.push(user_grant.as_str());
+                }
+                let output = cmd.args(&args).output().map_err(|e| {
+                    let _ = fs::remove_file(path);
+                    AppError::platform(format!(
+                        "Failed invoking icacls.exe on '{}': {e}",
+                        path.display()
+                    ))
+                })?;
+                if !output.status.success() {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    let _ = fs::remove_file(path);
+                    return Err(AppError::platform(format!(
+                        "icacls.exe failed securing '{}': {stderr}",
+                        path.display()
+                    )));
+                }
+            }
+
+            Ok(())
+        }
+    }
+
+    fn record_key(namespace: &str, key: &str) -> String {
+        format!("{namespace}/{key}")
+    }
+}
+
+impl SecretStorePort for EncryptedFileVault {
+    fn provider_name(&self) -> &'static str {
+        "encrypted_file_vault"
+    }
+
+    fn set_secret(&self, secret_ref: &SecretRef, value: &SecretValue) -> Result<(), AppError> {
+        let _guard = self
+            .lock
+            .write()
+            .map_err(|e| AppError::platform(format!("Vault write lock failed: {e}")))?;
+
+        let mut records = self.load_records()?;
+        let composite_key = Self::record_key(&secret_ref.namespace, &secret_ref.key);
+
+        records.insert(
+            composite_key,
+            StoredRecord {
+                namespace: secret_ref.namespace.clone(),
+                key: secret_ref.key.clone(),
+                description: secret_ref.description.clone(),
+                created_at_epoch_s: secret_ref.created_at_epoch_s,
+                payload: value.expose_bytes().to_vec(),
+            },
+        );
+
+        self.save_records(&records)
+    }
+
+    fn get_secret(&self, secret_ref: &SecretRef) -> Result<Option<SecretValue>, AppError> {
+        let _guard = self
+            .lock
+            .read()
+            .map_err(|e| AppError::platform(format!("Vault read lock failed: {e}")))?;
+
+        let records = self.load_records()?;
+        let composite_key = Self::record_key(&secret_ref.namespace, &secret_ref.key);
+
+        if let Some(record) = records.get(&composite_key) {
+            Ok(Some(SecretValue::from_bytes(record.payload.clone())))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn delete_secret(&self, secret_ref: &SecretRef) -> Result<bool, AppError> {
+        let _guard = self
+            .lock
+            .write()
+            .map_err(|e| AppError::platform(format!("Vault write lock failed: {e}")))?;
+
+        let mut records = self.load_records()?;
+        let composite_key = Self::record_key(&secret_ref.namespace, &secret_ref.key);
+
+        if records.remove(&composite_key).is_some() {
+            self.save_records(&records)?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    fn list_secrets(&self, namespace: &str) -> Result<Vec<SecretRef>, AppError> {
+        let _guard = self
+            .lock
+            .read()
+            .map_err(|e| AppError::platform(format!("Vault read lock failed: {e}")))?;
+
+        let records = self.load_records()?;
+        let results = records
+            .values()
+            .filter(|r| r.namespace == namespace)
+            .map(|r| {
+                let mut sref = SecretRef::new(&r.namespace, &r.key);
+                sref.description = r.description.clone();
+                sref.created_at_epoch_s = r.created_at_epoch_s;
+                sref
+            })
+            .collect();
+
+        Ok(results)
+    }
+
+    fn check_health(&self) -> Result<SecretStoreHealth, AppError> {
+        let is_available = self.load_records().is_ok();
+
+        Ok(SecretStoreHealth {
+            provider_name: self.provider_name().to_string(),
+            is_available,
+            is_system_vault: false,
+            details: Some(format!(
+                "Argon2id + AES-256-GCM encrypted file vault at {}",
+                self.vault_path.display()
+            )),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_v1_vault_seamless_migration_to_v2() {
+        let dir = tempdir().expect("tempdir");
+        let vault_path = dir.path().join("legacy.vault");
+        let key = [7u8; 32];
+
+        // Synthesize a legacy V1 vault payload directly
+        let mut records = HashMap::new();
+        records.insert(
+            "tls/legacy_key".to_string(),
+            StoredRecord {
+                namespace: "tls".to_string(),
+                key: "legacy_key".to_string(),
+                description: None,
+                created_at_epoch_s: 1_700_000_000,
+                payload: b"legacy-pem-secret".to_vec(),
+            },
+        );
+        let json_bytes = serde_json::to_vec(&records).expect("serialize");
+        let nonce_bytes = [3u8; NONCE_SIZE];
+        let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key));
+        let ciphertext = cipher
+            .encrypt(Nonce::from_slice(&nonce_bytes), json_bytes.as_ref())
+            .expect("encrypt v1");
+
+        let mut v1_blob = Vec::new();
+        v1_blob.extend_from_slice(VAULT_MAGIC_V1);
+        v1_blob.extend_from_slice(&nonce_bytes);
+        v1_blob.extend_from_slice(&ciphertext);
+        fs::write(&vault_path, &v1_blob).expect("write v1 vault");
+
+        // Open with EncryptedFileVault and verify legacy secret is readable
+        let vault = EncryptedFileVault::new(vault_path.clone(), key);
+        let loaded = vault
+            .get_secret(&SecretRef::new("tls", "legacy_key"))
+            .expect("load v1")
+            .expect("must exist");
+        assert_eq!(loaded.expose_str().unwrap(), "legacy-pem-secret");
+
+        // Save another secret and verify file upgrades to V2 Argon2id while keeping both secrets
+        vault
+            .set_secret(
+                &SecretRef::new("tls", "new_key"),
+                &SecretValue::from_str("v2-pem-secret"),
+            )
+            .expect("save v2");
+
+        let upgraded = fs::read(&vault_path).expect("read upgraded vault");
+        assert!(upgraded.starts_with(VAULT_MAGIC_V2));
+        assert_eq!(
+            vault
+                .get_secret(&SecretRef::new("tls", "legacy_key"))
+                .unwrap()
+                .unwrap()
+                .expose_str()
+                .unwrap(),
+            "legacy-pem-secret"
+        );
+        assert_eq!(
+            vault
+                .get_secret(&SecretRef::new("tls", "new_key"))
+                .unwrap()
+                .unwrap()
+                .expose_str()
+                .unwrap(),
+            "v2-pem-secret"
+        );
+
+        // Tampering with V2 salt/header must fail AEAD AAD check
+        let mut tampered = upgraded;
+        tampered[VAULT_MAGIC_V2.len()] ^= 0x01;
+        fs::write(&vault_path, &tampered).expect("write header tampered");
+        assert!(
+            vault.get_secret(&SecretRef::new("tls", "new_key")).is_err(),
+            "Tampered V2 AAD header/salt must fail decryption"
+        );
+    }
+
+    #[test]
+    fn test_local_keyfile_vault_persistence_and_roundtrip() {
+        let dir = tempdir().expect("tempdir");
+        let vault_path = dir.path().join("local_key_vault.enc");
+
+        let vault1 =
+            EncryptedFileVault::new_with_local_keyfile(vault_path.clone()).expect("init vault 1");
+        let sref = SecretRef::new("tls", "local_key");
+        vault1
+            .set_secret(&sref, &SecretValue::from_str("random-keyfile-secret"))
+            .expect("set secret");
+
+        let key_path = vault_path.with_extension("key");
+        assert!(key_path.exists());
+
+        // Re-opening must reload the same generated keyfile cleanly
+        let vault2 =
+            EncryptedFileVault::new_with_local_keyfile(vault_path).expect("reload vault 2");
+        assert_eq!(
+            vault2
+                .get_secret(&sref)
+                .unwrap()
+                .unwrap()
+                .expose_str()
+                .unwrap(),
+            "random-keyfile-secret"
+        );
+    }
+
+    #[test]
+    fn test_local_keyfile_rejects_bad_length_and_symlink() {
+        let dir = tempdir().expect("tempdir");
+        let vault_path = dir.path().join("bad_len_vault.enc");
+        let key_path = vault_path.with_extension("key");
+        fs::write(&key_path, vec![0xAB; 16]).expect("write short key");
+
+        let err = EncryptedFileVault::new_with_local_keyfile(vault_path)
+            .expect_err("16-byte keyfile must fail");
+        assert!(err.to_string().contains("expected 32 bytes"));
+
+        #[cfg(unix)]
+        {
+            let vault_sym = dir.path().join("sym_vault.enc");
+            let sym_key = vault_sym.with_extension("key");
+            let real_key = dir.path().join("real.key");
+            fs::write(&real_key, [0x42u8; 32]).unwrap();
+            std::os::unix::fs::symlink(&real_key, &sym_key).unwrap();
+            let sym_err = EncryptedFileVault::new_with_local_keyfile(vault_sym)
+                .expect_err("symlink keyfile must fail");
+            assert!(sym_err.to_string().contains("non-symlink"));
+        }
+    }
+}

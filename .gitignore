@@ -1,0 +1,66 @@
+# OS/editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+# Rust
+/target/
+**/target/
+*.rs.bk
+.cargo/
+# Node/pnpm
+node_modules/
+.pnpm-store/
+dist/
+dist-bin/
+build/
+.vite/
+coverage/
+# Tauri
+**/src-tauri/target/
+apps/desktop/src-tauri/binaries/
+dist-release/
+# Secrets and local data
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.sqlite-wal
+*.sqlite-shm
+*.db-wal
+*.db-shm
+secrets/
+.local/
+# Tests/temp
+playwright-report/
+test-results/
+*.log
+.tmp/
+.cache/
+.agent-scratch/
+# Databases & exported backups
+*.db
+*.sqlite
+*.sqlite3
+*.locops-backup.json
+# Signing / release manifests outside dist-release/
+*.sig
+*.minisign
+latest.json
+SHA256SUMS.txt
+# Windows / tool temp & cache artifacts
+desktop.ini
+*.lnk
+*.tmp
+*.bak
+*.orig
+*.dmp
+*.cpuprofile
+*.tsbuildinfo
+.eslintcache
+locops.portable

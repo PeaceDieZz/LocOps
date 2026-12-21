@@ -1,0 +1,70 @@
+[package]
+name = "locops-installer"
+version.workspace = true
+description = "LocOps Branded Desktop Installer and Uninstaller"
+edition = "2021"
+license-file.workspace = true
+
+[lib]
+name = "locops_installer_lib"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "locops-installer"
+path = "src/main.rs"
+required-features = ["gui"]
+
+[[bin]]
+name = "locops-setup"
+path = "src/bin/setup_launcher.rs"
+
+[[bin]]
+name = "locops-pack-payload"
+path = "src/bin/pack_payload.rs"
+
+[features]
+default = ["gui"]
+gui = ["dep:tauri", "dep:rfd"]
+custom-protocol = ["tauri?/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [], optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+rfd = { version = "0.15", optional = true }
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "blocking"] }
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_WindowsFirewall",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Services",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

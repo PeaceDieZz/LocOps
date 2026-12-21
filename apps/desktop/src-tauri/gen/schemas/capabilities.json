@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Default capabilities for LocOps windows","local":true,"windows":["main","tray-menu"],"permissions":["core:default","notification:default","core:window:default","core:window:allow-minimize","core:window:allow-toggle-maximize","core:window:allow-close","core:window:allow-start-dragging"]}}

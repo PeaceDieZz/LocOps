@@ -1,0 +1,11 @@
+{
+  "version": "2.11.9",
+  "tag": "v2.11.9",
+  "license": "Apache-2.0",
+  "windows_amd64": {
+    "url": "https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_windows_amd64.zip",
+    "zip_sha512": "98753d5d42650383d00619ac70917a217141f9e92314185bf6c1b8b439cfcfdf8393da0ebb4675c8cb3b23d29a19aabe99dc5aca64fa1bfc3a1ba22509b06871",
+    "zip_sha256": "ad93112d335ee687100c4c9f11bced16ca590377976b7fe7883882b9e797e472",
+    "exe_sha256": "2622e239c79df700b0eb92cbd950d1edee365e155a7859f358f0e55f002df591"
+  }
+}

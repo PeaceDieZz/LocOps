@@ -1,0 +1,15 @@
+node_modules/
+dist/
+build/
+target/
+**/target/
+**/cargo-target/
+**/gen/
+.git/
+.agents/
+pnpm-lock.yaml
+Cargo.lock
+.cargo/
+*.md
+docs/
+

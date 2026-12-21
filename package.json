@@ -1,0 +1,48 @@
+{
+  "name": "locops-monorepo",
+  "version": "0.8.4",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm --filter @locops/desktop dev",
+    "build": "pnpm --filter @locops/desktop build && pnpm --filter @locops/installer build",
+    "check": "pnpm --filter @locops/desktop check && pnpm --filter @locops/installer check",
+    "lint": "pnpm --filter @locops/desktop lint && pnpm --filter @locops/installer lint",
+    "test": "pnpm --filter @locops/desktop test && pnpm --filter @locops/installer test",
+    "test:all": "pnpm test && pnpm cargo:test",
+    "format": "prettier --write . && cargo fmt --all",
+    "format:check": "prettier --check . && cargo fmt --all -- --check",
+    "tauri": "pnpm --filter @locops/desktop tauri",
+    "tauri:dev": "pnpm --filter @locops/desktop tauri dev",
+    "tauri:build": "pnpm --filter @locops/desktop tauri build",
+    "cargo:check": "cargo check --workspace --all-targets",
+    "cargo:clippy": "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo:test": "cargo test --workspace",
+    "cargo:fmt": "cargo fmt --all",
+    "cargo:fmt-check": "cargo fmt --all -- --check",
+    "cargo:prune": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/scripts/prune-cargo-target.ps1",
+    "cargo:prune:dry": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/scripts/prune-cargo-target.ps1 -DryRun",
+    "cargo:prune:clean-release": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/scripts/prune-cargo-target.ps1 -CleanRelease",
+    "version:check": "node tools/scripts/sync-version.mjs --check",
+    "version:set": "node tools/scripts/sync-version.mjs --set",
+    "validate": "pnpm version:check && pnpm format:check && pnpm check && pnpm lint && pnpm test && pnpm build && pnpm cargo:check && pnpm cargo:clippy && pnpm cargo:test"
+  },
+  "devDependencies": {
+    "prettier": "^3.10.0",
+    "prettier-plugin-svelte": "^4.2.0"
+  },
+  "pnpm": {
+    "overrides": {
+      "cross-spawn": ">=7.1.0"
+    },
+    "supportedArchitectures": {
+      "os": [
+        "win32",
+        "linux"
+      ],
+      "cpu": [
+        "x64"
+      ]
+    }
+  }
+}

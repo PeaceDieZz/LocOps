@@ -1,0 +1,1 @@
+ALTER TABLE projects ADD COLUMN icon TEXT NOT NULL DEFAULT 'folder';

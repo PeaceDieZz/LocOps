@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "apps/desktop/src-tauri",
+    "apps/installer/src-tauri",
+    "crates/locops-core",
+    "crates/locops-docker",
+    "crates/locops-gateway",
+    "crates/locops-helper",
+    "crates/locops-platform",
+    "crates/locops-secrets",
+    "crates/locops-storage",
+]
+
+[workspace.package]
+version = "0.8.4"
+edition = "2021"
+license-file = "LICENSE"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+codegen-units = 16
+lto = "thin"
+opt-level = 3
+panic = "abort"
+strip = true
+

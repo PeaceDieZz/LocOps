@@ -1,0 +1,121 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/jetbrains-mono';
+
+:root {
+  --bg-canvas: #090913;
+  --bg-primary: #0e0e1c;
+  --bg-surface: #151528;
+  --bg-surface-hover: #1d1c36;
+  --bg-surface-elevated: #222040;
+  --bg-surface-active: #2b2852;
+
+  --fg-primary: #f4f3fa;
+  --fg-secondary: #cdc9e0;
+  --fg-muted: #8f8aa8;
+
+  --border-subtle: #211f3b;
+  --border-default: #302d54;
+  --border-hover: #484378;
+  --border-focus: #eb3b7a;
+
+  --accent-primary: #d6296f;
+  --accent-hover: #eb457d;
+  --accent-active: #bc1f60;
+  --accent-subtle: rgba(235, 69, 125, 0.16);
+  --accent-text: #ffffff;
+
+  --status-success-fg: #34d399;
+  --status-success-bg: rgba(52, 211, 153, 0.14);
+  --status-success-border: rgba(52, 211, 153, 0.32);
+
+  --status-warning-fg: #fbbf24;
+  --status-warning-bg: rgba(251, 191, 36, 0.14);
+  --status-warning-border: rgba(251, 191, 36, 0.32);
+
+  --status-danger-fg: #f87171;
+  --status-danger-bg: rgba(248, 113, 113, 0.14);
+  --status-danger-border: rgba(248, 113, 113, 0.34);
+
+  --status-info-fg: #818cf8;
+  --status-info-bg: rgba(129, 140, 248, 0.15);
+  --status-info-border: rgba(129, 140, 248, 0.32);
+
+  --font-family:
+    'Inter Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-background: var(--bg-primary);
+  --color-surface: var(--bg-surface);
+  --color-surface-hover: var(--bg-surface-hover);
+  --color-elevated: var(--bg-surface-elevated);
+  --color-foreground: var(--fg-primary);
+  --color-secondary-fg: var(--fg-secondary);
+  --color-muted-fg: var(--fg-muted);
+  --color-border-subtle: var(--border-subtle);
+  --color-border: var(--border-default);
+  --color-border-hover: var(--border-hover);
+  --color-accent: var(--accent-primary);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-fg: var(--accent-text);
+  --color-success-fg: var(--status-success-fg);
+  --color-success-bg: var(--status-success-bg);
+  --color-success-border: var(--status-success-border);
+  --color-warning-fg: var(--status-warning-fg);
+  --color-warning-bg: var(--status-warning-bg);
+  --color-warning-border: var(--status-warning-border);
+  --color-danger-fg: var(--status-danger-fg);
+  --color-danger-bg: var(--status-danger-bg);
+  --color-danger-border: var(--status-danger-border);
+  --color-info-fg: var(--status-info-fg);
+  --color-info-bg: var(--status-info-bg);
+  --color-info-border: var(--status-info-border);
+  --font-sans: var(--font-family);
+  --font-mono: var(--font-mono);
+}
+
+@layer base {
+  html,
+  body,
+  #app {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    font-family: var(--font-family);
+    font-size: 14px;
+    line-height: 1.45;
+    color: var(--fg-primary);
+    background-color: transparent;
+    -webkit-font-smoothing: antialiased;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    user-select: none;
+  }
+
+  [data-tauri-drag-region] {
+    app-region: drag;
+  }
+
+  [data-tauri-drag-region] button,
+  [data-tauri-drag-region] [role='button'],
+  [data-tauri-drag-region='false'] {
+    app-region: no-drag;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-default) transparent;
+  }
+}

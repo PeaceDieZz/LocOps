@@ -1,0 +1,163 @@
+@import 'tailwindcss';
+@import './tokens.css';
+
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-background: var(--bg-primary);
+  --color-surface: var(--bg-surface);
+  --color-surface-hover: var(--bg-surface-hover);
+  --color-elevated: var(--bg-surface-elevated);
+  --color-surface-active: var(--bg-surface-active);
+
+  --color-foreground: var(--fg-primary);
+  --color-secondary-fg: var(--fg-secondary);
+  --color-muted-fg: var(--fg-muted);
+  --color-inverse-fg: var(--fg-inverse);
+
+  --color-border-subtle: var(--border-subtle);
+  --color-border: var(--border-default);
+  --color-border-hover: var(--border-hover);
+  --color-ring: var(--border-focus);
+
+  --color-accent: var(--accent-primary);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-active: var(--accent-active);
+  --color-accent-subtle: var(--accent-subtle);
+  --color-accent-fg: var(--accent-text);
+
+  --color-success-fg: var(--status-success-fg);
+  --color-success-bg: var(--status-success-bg);
+  --color-success-border: var(--status-success-border);
+
+  --color-warning-fg: var(--status-warning-fg);
+  --color-warning-bg: var(--status-warning-bg);
+  --color-warning-border: var(--status-warning-border);
+
+  --color-danger-fg: var(--status-danger-fg);
+  --color-danger-bg: var(--status-danger-bg);
+  --color-danger-border: var(--status-danger-border);
+
+  --color-info-fg: var(--status-info-fg);
+  --color-info-bg: var(--status-info-bg);
+  --color-info-border: var(--status-info-border);
+
+  --color-neutral-fg: var(--status-neutral-fg);
+  --color-neutral-bg: var(--status-neutral-bg);
+  --color-neutral-border: var(--status-neutral-border);
+
+  --font-sans: var(--font-family);
+  --font-mono: var(--font-mono);
+}
+
+@layer base {
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-family);
+    font-size: var(--font-size-base, 14px);
+    line-height: 1.45;
+    color: var(--fg-primary);
+    background: transparent;
+    -webkit-font-smoothing: antialiased;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+
+  [data-tauri-drag-region] {
+    app-region: drag;
+  }
+
+  [data-tauri-drag-region] button,
+  [data-tauri-drag-region] [role='button'],
+  [data-tauri-drag-region='false'] {
+    app-region: no-drag;
+  }
+
+  button,
+  [role='button'],
+  [type='button'],
+  [type='submit'],
+  [type='reset'] {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  [aria-disabled='true'] {
+    cursor: not-allowed;
+  }
+
+  code,
+  pre,
+  kbd,
+  .font-mono {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes locops-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes locops-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes locops-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.animate-locops-dialog {
+  animation: locops-dialog-in 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-locops-popover {
+  animation: locops-popover-in 120ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-locops-shimmer {
+  animation: locops-shimmer 1.5s infinite;
+}
+
+@keyframes locops-toast-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.locops-toast-progress {
+  transform-origin: left center;
+  animation-name: locops-toast-countdown;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-locops-dialog,
+  .animate-locops-popover,
+  .animate-locops-shimmer,
+  .locops-toast-progress {
+    animation: none !important;
+  }
+}
