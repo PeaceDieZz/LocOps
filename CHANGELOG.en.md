@@ -4,6 +4,14 @@
 
 All user-facing changes starting from the initial public release are documented here.
 
+## [0.8.5]
+
+### Improvements & Fixes
+- **DNS diagnostics under VPN TUN Fake-IP:** when the OS or UDP resolver returns a virtual Fake-IP (`198.18.0.0/15`), LocOps automatically verifies the domain's real public A/AAAA/CNAME records over encrypted DNS-over-HTTPS (DoH) and notes the TUN interception cleanly.
+- **Accurate status for public domains:** healthy public FQDNs now report green/healthy status in the Routes list and DNS Diagnostics modal without misleading `hosts` file warnings.
+- **Automatic background DNS checks in Routes:** active routes are checked automatically in the background when opening Routes or saving a route, alongside a manual **Check DNS** refresh button.
+- **Clearer Network Diagnostics HTTP stage summary:** when TLS handshake fails, the skipped HTTP stage now accurately reports that it was skipped due to the TLS handshake failure rather than claiming the gateway listener is unreachable.
+
 ## [0.8.4]
 
 Initial public release of **LocOps** for Windows 10/11 (x64).

@@ -2441,7 +2441,7 @@ dependencies = [
 
 [[package]]
 name = "locops-core"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -2452,7 +2452,7 @@ dependencies = [
 
 [[package]]
 name = "locops-desktop"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "chrono",
  "libc",
@@ -2483,7 +2483,7 @@ dependencies = [
 
 [[package]]
 name = "locops-docker"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "locops-core",
  "serde",
@@ -2494,7 +2494,7 @@ dependencies = [
 
 [[package]]
 name = "locops-gateway"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "locops-core",
  "parking_lot",
@@ -2510,7 +2510,7 @@ dependencies = [
 
 [[package]]
 name = "locops-helper"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "libc",
  "locops-core",
@@ -2522,7 +2522,7 @@ dependencies = [
 
 [[package]]
 name = "locops-installer"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "reqwest",
  "rfd",
@@ -2540,7 +2540,7 @@ dependencies = [
 
 [[package]]
 name = "locops-platform"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "libc",
  "locops-core",
@@ -2565,7 +2565,7 @@ dependencies = [
 
 [[package]]
 name = "locops-secrets"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -2585,7 +2585,7 @@ dependencies = [
 
 [[package]]
 name = "locops-storage"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "chrono",
  "locops-core",
