@@ -124,18 +124,29 @@ fn test_dns_diagnostic_external_ip_warning() {
     );
 
     let service = DnsDiagnosticService::new(resolver, hosts_reader);
-    let diag = service
+    // Without a custom expected IP, a public FQDN resolving to its public IP is healthy
+    let healthy_diag = service
         .diagnose_domain(&domain, None)
         .expect("diagnosis should succeed");
 
-    assert_eq!(diag.kind, DomainKind::PublicFqdn);
-    assert_eq!(diag.query_status, DnsQueryStatus::Resolved);
-    assert!(!diag.is_loopback);
-    assert!(diag
+    assert_eq!(healthy_diag.kind, DomainKind::PublicFqdn);
+    assert_eq!(healthy_diag.query_status, DnsQueryStatus::Resolved);
+    assert!(!healthy_diag.is_loopback);
+    assert!(healthy_diag.matches_expected_ip);
+    assert!(healthy_diag.is_healthy());
+    assert!(healthy_diag.issues.is_empty());
+
+    // When a different custom expected IP is supplied, PointsToExternalIp warning is emitted
+    let custom_ip: IpAddr = "203.0.113.5".parse().unwrap();
+    let mismatch_diag = service
+        .diagnose_domain(&domain, Some(custom_ip))
+        .expect("diagnosis with custom IP should succeed");
+    assert!(!mismatch_diag.matches_expected_ip);
+    assert!(mismatch_diag
         .issues
         .iter()
         .any(|i| i.kind == DnsIssueKind::PointsToExternalIp));
-    assert!(diag
+    assert!(mismatch_diag
         .issues
         .iter()
         .any(|i| i.severity == IssueSeverity::Warning));

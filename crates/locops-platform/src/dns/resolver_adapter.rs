@@ -8,6 +8,7 @@ use locops_core::domain::dns::{DnsRecord, DnsRecordType};
 use locops_core::domain::models::DomainName;
 use locops_core::ports::DnsResolverPort;
 
+use super::doh_client::execute_doh_query;
 use super::wire_client::{execute_wire_query, FALLBACK_RESOLVERS};
 
 /// Native DNS resolver combining system OS resolution with RFC wire queries.
@@ -104,6 +105,28 @@ impl DnsResolverPort for NativeDnsResolver {
         }
 
         Ok(Vec::new())
+    }
+
+    fn query_records_doh(
+        &self,
+        domain: &DomainName,
+        record_type: DnsRecordType,
+    ) -> Result<Vec<DnsRecord>, AppError> {
+        if is_local_or_reserved_domain(domain.as_str()) {
+            return Ok(Vec::new());
+        }
+
+        match execute_doh_query(domain.as_str(), record_type, Duration::from_millis(1500)) {
+            Ok(records) => Ok(records),
+            Err(err) => {
+                tracing::debug!(
+                    domain = domain.as_str(),
+                    error = %err,
+                    "DoH fallback query failed"
+                );
+                Ok(Vec::new())
+            }
+        }
     }
 
     fn resolve_system(&self, domain: &DomainName) -> Result<Vec<IpAddr>, AppError> {

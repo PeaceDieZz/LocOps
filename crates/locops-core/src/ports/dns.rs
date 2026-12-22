@@ -19,6 +19,17 @@ pub trait DnsResolverPort: Send + Sync {
         record_type: DnsRecordType,
     ) -> Result<Vec<DnsRecord>, AppError>;
 
+    /// Queries public DNS Resource Records over encrypted DNS-over-HTTPS (DoH).
+    /// Used as a fallback for public domains when local UDP/53 is intercepted by a TUN Fake-IP
+    /// resolver or fails to respond.
+    fn query_records_doh(
+        &self,
+        _domain: &DomainName,
+        _record_type: DnsRecordType,
+    ) -> Result<Vec<DnsRecord>, AppError> {
+        Ok(Vec::new())
+    }
+
     /// Resolves IP addresses using the OS native resolver (`getaddrinfo` / `ToSocketAddrs`).
     /// This reflects what browsers, curl, and local tools actually experience.
     fn resolve_system(&self, domain: &DomainName) -> Result<Vec<IpAddr>, AppError>;

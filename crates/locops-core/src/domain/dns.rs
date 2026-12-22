@@ -147,6 +147,21 @@ pub enum DnsIssueKind {
     CnameChain,
     /// Domain is RFC 6761 localhost compliant.
     Rfc6761LoopbackReady,
+    /// OS / UDP resolver returned a VPN TUN Fake-IP (`198.18.0.0/15`).
+    VpnFakeIpDetected,
+}
+
+/// Returns `true` when `ip` falls in the RFC 2544 benchmark range `198.18.0.0/15`
+/// commonly used by TUN VPN / proxy clients (Clash, Mihomo, Sing-box, v2rayN) as Fake-IP.
+#[must_use]
+pub fn is_vpn_fake_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            octets[0] == 198 && (octets[1] & 0xfe) == 18
+        }
+        IpAddr::V6(_) => false,
+    }
 }
 
 /// A specific diagnostic finding with actionable remediation advice.
@@ -194,9 +209,13 @@ pub struct DnsDiagnosticResult {
     pub domain: DomainName,
     pub kind: DomainKind,
     pub query_status: DnsQueryStatus,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub system_ips: Vec<IpAddr>,
     pub a_records: Vec<Ipv4Addr>,
     pub aaaa_records: Vec<Ipv6Addr>,
     pub cname_records: Vec<String>,
+    #[serde(default)]
+    pub public_dns_via_doh: bool,
     pub is_loopback: bool,
     pub matches_expected_ip: bool,
     pub expected_ips: Vec<IpAddr>,
