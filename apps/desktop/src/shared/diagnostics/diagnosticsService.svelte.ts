@@ -30,6 +30,8 @@ export function formatDiagnosticStageSummary(
   switch (stage.summary_code) {
     case 'dns.ok':
       return t('diagnostics.summary.dns.ok', { ms });
+    case 'dns.okPublic':
+      return t('diagnostics.summary.dns.okPublic', { ms });
     case 'dns.warning':
       return t('diagnostics.summary.dns.warning', { ms });
     case 'dns.missingHosts':
@@ -102,6 +104,8 @@ export function formatDiagnosticStageSummary(
       return t('diagnostics.summary.http.requestFailed');
     case 'http.skipped':
       return t('diagnostics.summary.http.skipped');
+    case 'http.skippedTlsFailed':
+      return t('diagnostics.summary.http.skippedTlsFailed');
     case 'backend.ok':
       return t('diagnostics.summary.backend.ok', { target: d.target ?? '', ms });
     case 'backend.unreachable':
@@ -149,6 +153,10 @@ export function formatDiagnosticDetailValue(
     if (value === 'localhost') return t('dns.kindLocalhost');
     if (value === 'local_tld') return t('dns.kindLocalTld');
     if (value === 'public_fqdn') return t('dns.kindPublicFqdn');
+  }
+
+  if (key === 'resolved_via' && value === 'doh') {
+    return 'DoH (HTTPS)';
   }
 
   if (key === 'message') {

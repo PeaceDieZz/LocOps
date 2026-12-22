@@ -272,5 +272,35 @@ describe('Network Diagnostics Contracts & Service (LOC-0060)', () => {
     expect(
       formatDiagnosticDetailValue('message', 'connection refused', unreachableBackendStage)
     ).toBe(t('errors.COMMON_CONNECTION_REFUSED'));
+
+    expect(formatDiagnosticDetailValue('resolved_via', 'doh')).toBe('DoH (HTTPS)');
+    expect(
+      formatDiagnosticStageSummary(
+        {
+          stage: 'http',
+          status: 'skipped',
+          latency_ms: null,
+          summary_code: 'http.skippedTlsFailed',
+          summary: 'skipped',
+          details: {},
+          remediation_codes: ['inspect_gateway_tls'],
+        },
+        report
+      )
+    ).toBe(t('diagnostics.summary.http.skippedTlsFailed'));
+    expect(
+      formatDiagnosticStageSummary(
+        {
+          stage: 'dns',
+          status: 'healthy',
+          latency_ms: 9,
+          summary_code: 'dns.okPublic',
+          summary: 'ok',
+          details: {},
+          remediation_codes: [],
+        },
+        report
+      )
+    ).toBe(t('diagnostics.summary.dns.okPublic', { ms: 9 }));
   });
 });

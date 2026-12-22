@@ -8,7 +8,7 @@ use crate::domain::diagnostics::{
     GatewayStageSnapshot, HttpProbeDetails, NetworkDiagnosticReport, RedactedRouteSummary,
     RootCauseCode, TcpProbeOutcome, TlsProbeDetails,
 };
-use crate::domain::dns::{DnsDiagnosticResult, DomainKind, IssueSeverity};
+use crate::domain::dns::{is_vpn_fake_ip, DnsDiagnosticResult, DomainKind, IssueSeverity};
 use crate::domain::models::{BackendProbeResult, HeaderRule, Route, RouteStatus, TlsMode};
 use crate::ports::diagnostics::NetworkProbePort;
 
@@ -128,6 +128,18 @@ pub fn synthesize_network_diagnostic_report(
                 let ips: Vec<String> = dns.aaaa_records.iter().map(ToString::to_string).collect();
                 details.insert("aaaa_records".to_string(), ips.join(", "));
             }
+            let fake_ips: Vec<String> = dns
+                .system_ips
+                .iter()
+                .filter(|ip| is_vpn_fake_ip(**ip))
+                .map(ToString::to_string)
+                .collect();
+            if !fake_ips.is_empty() {
+                details.insert("system_fake_ip".to_string(), fake_ips.join(", "));
+            }
+            if dns.public_dns_via_doh {
+                details.insert("resolved_via".to_string(), "doh".to_string());
+            }
             details.insert(
                 "hosts_matches".to_string(),
                 dns.hosts_file.matching_entries.len().to_string(),
@@ -194,6 +206,13 @@ pub fn synthesize_network_diagnostic_report(
                     "dns.warning".to_string(),
                     format!("DNS resolved with warnings ({} ms)", dns.latency_ms),
                     vec!["review_dns_findings".to_string()],
+                    None,
+                )
+            } else if dns.kind == DomainKind::PublicFqdn && !dns.is_loopback {
+                (
+                    "dns.okPublic".to_string(),
+                    format!("Public DNS resolved in {} ms", dns.latency_ms),
+                    Vec::new(),
                     None,
                 )
             } else {
@@ -664,23 +683,37 @@ pub fn synthesize_network_diagnostic_report(
             }
         }
     } else {
-        DiagnosticStageResult {
-            stage: DiagnosticStageKind::Http,
-            status: if !primary_tcp_reachable {
-                DiagnosticStatus::Error
-            } else {
-                DiagnosticStatus::Skipped
-            },
-            latency_ms: None,
-            summary_code: "http.skipped".to_string(),
-            summary: "HTTP probe was skipped because the gateway listener is unreachable"
-                .to_string(),
-            details: BTreeMap::new(),
-            remediation_codes: if !primary_tcp_reachable {
-                vec!["start_gateway".to_string()]
-            } else {
-                Vec::new()
-            },
+        let tls_failed =
+            https_expected && obs.tls_details.as_ref().is_some_and(|t| !t.handshake_ok);
+        if primary_tcp_reachable && tls_failed {
+            DiagnosticStageResult {
+                stage: DiagnosticStageKind::Http,
+                status: DiagnosticStatus::Skipped,
+                latency_ms: None,
+                summary_code: "http.skippedTlsFailed".to_string(),
+                summary: "HTTP probe was skipped because the TLS handshake failed".to_string(),
+                details: BTreeMap::new(),
+                remediation_codes: vec!["inspect_gateway_tls".to_string()],
+            }
+        } else {
+            DiagnosticStageResult {
+                stage: DiagnosticStageKind::Http,
+                status: if !primary_tcp_reachable {
+                    DiagnosticStatus::Error
+                } else {
+                    DiagnosticStatus::Skipped
+                },
+                latency_ms: None,
+                summary_code: "http.skipped".to_string(),
+                summary: "HTTP probe was skipped because the gateway listener is unreachable"
+                    .to_string(),
+                details: BTreeMap::new(),
+                remediation_codes: if !primary_tcp_reachable {
+                    vec!["start_gateway".to_string()]
+                } else {
+                    Vec::new()
+                },
+            }
         }
     };
     stages.push(http_stage);
@@ -988,9 +1021,11 @@ mod tests {
                 domain,
                 kind: DomainKind::Localhost,
                 query_status: DnsQueryStatus::Resolved,
+                system_ips: vec!["127.0.0.1".parse().unwrap()],
                 a_records: vec!["127.0.0.1".parse().unwrap()],
                 aaaa_records: vec![],
                 cname_records: vec![],
+                public_dns_via_doh: false,
                 is_loopback: true,
                 matches_expected_ip: true,
                 expected_ips: vec!["127.0.0.1".parse().unwrap()],
@@ -1330,9 +1365,54 @@ mod tests {
         );
         let mut tls_fail = healthy_observations();
         tls_fail.tls_details.as_mut().unwrap().handshake_ok = false;
+        tls_fail.http_details = None;
+        let tls_fail_report = synthesize_network_diagnostic_report(tls_fail);
         assert_eq!(
-            synthesize_network_diagnostic_report(tls_fail).root_cause_code,
+            tls_fail_report.root_cause_code,
             RootCauseCode::TlsHandshakeFailed
+        );
+        let http_stage = tls_fail_report
+            .stages
+            .iter()
+            .find(|s| s.stage == DiagnosticStageKind::Http)
+            .unwrap();
+        assert_eq!(http_stage.status, DiagnosticStatus::Skipped);
+        assert_eq!(http_stage.summary_code, "http.skippedTlsFailed");
+
+        // PublicFqdn healthy summary code + DoH details
+        let mut pub_obs = healthy_observations();
+        pub_obs.domain = "borg.webdevs.fun".to_string();
+        pub_obs.domain_kind = DomainKind::PublicFqdn;
+        if let Ok(ref mut dns) = pub_obs.dns_result {
+            dns.domain = DomainName::parse("borg.webdevs.fun").unwrap();
+            dns.kind = DomainKind::PublicFqdn;
+            dns.system_ips = vec!["198.18.1.159".parse().unwrap()];
+            dns.a_records = vec!["95.27.15.120".parse().unwrap()];
+            dns.public_dns_via_doh = true;
+            dns.is_loopback = false;
+            dns.expected_ips = vec![];
+            dns.issues = vec![DnsIssue {
+                kind: DnsIssueKind::VpnFakeIpDetected,
+                severity: IssueSeverity::Info,
+                message: "TUN Fake-IP".to_string(),
+                remediation_hint: String::new(),
+            }];
+        }
+        let pub_rep = synthesize_network_diagnostic_report(pub_obs);
+        let dns_stage = pub_rep
+            .stages
+            .iter()
+            .find(|s| s.stage == DiagnosticStageKind::Dns)
+            .unwrap();
+        assert_eq!(dns_stage.status, DiagnosticStatus::Healthy);
+        assert_eq!(dns_stage.summary_code, "dns.okPublic");
+        assert_eq!(
+            dns_stage.details.get("resolved_via").map(String::as_str),
+            Some("doh")
+        );
+        assert_eq!(
+            dns_stage.details.get("system_fake_ip").map(String::as_str),
+            Some("198.18.1.159")
         );
 
         // Firewall skipped (inspected = false) + port 443 blocked under TlsMode::Disabled (ignored)
