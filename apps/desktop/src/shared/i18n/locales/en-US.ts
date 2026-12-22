@@ -116,6 +116,7 @@ export const enUS: Record<string, string> = {
   'dns.kindPublicFqdn': 'Public FQDN',
   'dns.status': 'Resolution Status',
   'dns.statusHealthy': 'Healthy (Loopback OK)',
+  'dns.statusHealthyPublic': 'Healthy (Public DNS)',
   'dns.statusWarning': 'Warning',
   'dns.statusError': 'Resolution Error',
   'dns.statusChecking': 'Checking...',
@@ -127,8 +128,11 @@ export const enUS: Record<string, string> = {
   'dns.hostsMatched': 'Matching entries in hosts',
   'dns.hostsNoMatch': 'No entry found in hosts',
   'dns.hostsNotNeeded': 'RFC 6761 guarantees .localhost resolves to loopback without hosts edits.',
+  'dns.hostsNotNeededPublic':
+    'Public domains resolve via external DNS — a hosts file entry is not required (use hosts only to override locally).',
   'dns.findings': 'Findings & Remediation Hints',
   'dns.noIssues': 'No issues detected. Domain resolves cleanly to local loopback.',
+  'dns.noIssuesPublic': 'No issues detected. Public DNS records resolve cleanly.',
   'dns.latency': 'Response Latency',
   'dns.remediation': 'Remediation:',
   'dns.ipAddress': 'IP Address',
@@ -155,6 +159,9 @@ export const enUS: Record<string, string> = {
   'dns.remediation.cname_chain': 'The CNAME chain is too long or contains a loop.',
   'dns.issue.rfc6761_loopback_ready': 'Domain ready (RFC 6761)',
   'dns.remediation.rfc6761_loopback_ready': 'The domain does not require additional settings.',
+  'dns.issue.vpn_fake_ip_detected': 'VPN TUN Fake-IP active in OS resolver',
+  'dns.remediation.vpn_fake_ip_detected':
+    'Your VPN TUN driver returns a virtual 198.18.x.x address locally. Real public DNS records were verified via DoH; external traffic works if your VPN allows DIRECT routing for Caddy.',
   'gateway.title': 'Caddy Gateway',
   'gateway.description': 'Reverse proxy engine discovery, listeners and runtime state',
   'gateway.dashboardTitle': 'Gateway Status',
@@ -793,7 +800,10 @@ export const enUS: Record<string, string> = {
   'routes.dnsStatus.healthy': 'Healthy',
   'routes.dnsStatus.warning': 'Warning',
   'routes.dnsStatus.error': 'Error',
+  'routes.dnsStatus.checking': 'Checking...',
   'routes.dnsStatus.unchecked': 'Unchecked',
+  'routes.refreshDnsBtn': 'Check DNS',
+  'routes.refreshDnsTooltip': 'Refresh DNS diagnostics for active routes',
   'routes.tlsModeTooltip': 'TLS/HTTPS Mode',
   'routes.statusActiveTooltip': 'Active (click to disable)',
   'routes.statusInactiveTooltip': 'Disabled (click to enable)',
@@ -1220,6 +1230,7 @@ export const enUS: Record<string, string> = {
   'diagnostics.rootCause.warning_general.desc':
     'Core connectivity for "{domain}" succeeded, with non-critical warnings noted below.',
   'diagnostics.summary.dns.ok': 'Resolved locally in {ms} ms',
+  'diagnostics.summary.dns.okPublic': 'Public DNS resolved in {ms} ms',
   'diagnostics.summary.dns.warning': 'DNS resolved with warnings ({ms} ms)',
   'diagnostics.summary.dns.missingHosts':
     'Domain "{domain}" requires a hosts entry pointing to 127.0.0.1',
@@ -1258,6 +1269,8 @@ export const enUS: Record<string, string> = {
   'diagnostics.summary.http.requestFailed': 'HTTP probe failed to receive a response',
   'diagnostics.summary.http.skipped':
     'HTTP probe was skipped because the gateway listener is unreachable',
+  'diagnostics.summary.http.skippedTlsFailed':
+    'HTTP probe was skipped because the TLS handshake failed',
   'diagnostics.summary.backend.ok': 'Backend {target} is accepting connections ({ms} ms)',
   'diagnostics.summary.backend.unreachable': 'Backend {target} is unreachable',
   'diagnostics.summary.backend.none': 'No upstream backend configured for standalone domain check',
@@ -1266,6 +1279,8 @@ export const enUS: Record<string, string> = {
   'diagnostics.detail.is_loopback': 'Loopback',
   'diagnostics.detail.a_records': 'IPv4 (A) Records',
   'diagnostics.detail.aaaa_records': 'IPv6 (AAAA) Records',
+  'diagnostics.detail.system_fake_ip': 'System Fake-IP (TUN)',
+  'diagnostics.detail.resolved_via': 'DNS Transport',
   'diagnostics.detail.hosts_matches': 'Hosts Entries',
   'diagnostics.detail.installed': 'Installed',
   'diagnostics.detail.running': 'Running',

@@ -6,12 +6,33 @@ import type {
   HostsFileInspection,
 } from '../../types/domain';
 
+interface RouteDiagnosticTarget {
+  domain: string;
+  status: string;
+  target: {
+    host: string;
+    port: number;
+  };
+}
+
+interface RefreshRouteDiagnosticsOptions {
+  force?: boolean;
+  ttlMs?: number;
+  concurrency?: number;
+}
+
+const DEFAULT_DNS_CACHE_TTL_MS = 5 * 60 * 1000;
+const DEFAULT_DNS_CONCURRENCY = 3;
+
 class DomainService {
   domains = $state<DomainRegistryEntry[]>([]);
   diagnosticsCache = $state<Record<string, DnsDiagnosticResult>>({});
+  checkingDomains = $state<Record<string, boolean>>({});
+  isBatchRefreshing = $state(false);
   isLoading = $state(false);
   activeDiagnosingDomain = $state<string | null>(null);
   error = $state<string | null>(null);
+  private inflight = new Map<string, Promise<DnsDiagnosticResult>>();
 
   /**
    * Fetches all registered domains from SQLite storage.
@@ -85,6 +106,7 @@ class DomainService {
 
   /**
    * Runs complete DNS, hosts, and live TCP socket probes on a target domain name.
+   * Deduplicates concurrent checks for the same domain.
    */
   async diagnoseDomain(
     domain: string,
@@ -93,24 +115,94 @@ class DomainService {
     targetPort?: number | null
   ): Promise<DnsDiagnosticResult> {
     const key = domain.trim().toLowerCase();
+    const existing = this.inflight.get(key);
+    if (existing) {
+      return existing;
+    }
+
     this.activeDiagnosingDomain = key;
-    try {
-      const payload: Record<string, unknown> = {
-        domain,
-        customExpectedIp: customExpectedIp || null,
-      };
-      if (targetHost && targetPort) {
-        payload.targetHost = targetHost;
-        payload.targetPort = targetPort;
+    this.checkingDomains[key] = true;
+
+    const promise = (async () => {
+      try {
+        const payload: Record<string, unknown> = {
+          domain,
+          customExpectedIp: customExpectedIp || null,
+        };
+        if (targetHost && targetPort) {
+          payload.targetHost = targetHost;
+          payload.targetPort = targetPort;
+        }
+        const result = await invoke<DnsDiagnosticResult>('domain_diagnose', payload);
+        this.diagnosticsCache[key] = result;
+        return result;
+      } catch (err: unknown) {
+        this.error = formatAppError(err);
+        throw err;
+      } finally {
+        this.inflight.delete(key);
+        delete this.checkingDomains[key];
+        if (this.activeDiagnosingDomain === key) {
+          this.activeDiagnosingDomain = null;
+        }
       }
-      const result = await invoke<DnsDiagnosticResult>('domain_diagnose', payload);
-      this.diagnosticsCache[key] = result;
-      return result;
-    } catch (err: unknown) {
-      this.error = formatAppError(err);
-      throw err;
+    })();
+
+    this.inflight.set(key, promise);
+    return promise;
+  }
+
+  /**
+   * Automatically refreshes DNS diagnostics in the background for active routes whose cache
+   * is missing or older than `ttlMs` (default 5 minutes), with bounded concurrency.
+   */
+  async refreshRouteDiagnostics(
+    routes: RouteDiagnosticTarget[],
+    options: RefreshRouteDiagnosticsOptions = {}
+  ): Promise<void> {
+    const force = options.force ?? false;
+    const ttlMs = options.ttlMs ?? DEFAULT_DNS_CACHE_TTL_MS;
+    const concurrency = Math.max(1, options.concurrency ?? DEFAULT_DNS_CONCURRENCY);
+    const nowMs = Date.now();
+
+    const seen = new Set<string>();
+    const queue: RouteDiagnosticTarget[] = [];
+    for (const route of routes) {
+      if (route.status !== 'Active') continue;
+      const key = route.domain.trim().toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+
+      if (!force) {
+        const cached = this.diagnosticsCache[key];
+        if (cached && nowMs - cached.checked_at_epoch_s * 1000 < ttlMs) {
+          continue;
+        }
+      }
+      queue.push(route);
+    }
+
+    if (queue.length === 0) return;
+
+    this.isBatchRefreshing = true;
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+      while (cursor < queue.length) {
+        const idx = cursor++;
+        const item = queue[idx];
+        if (!item) break;
+        try {
+          await this.diagnoseDomain(item.domain, undefined, item.target.host, item.target.port);
+        } catch {
+          // Background refresh ignores individual domain failures so remaining routes complete
+        }
+      }
+    });
+
+    try {
+      await Promise.all(workers);
     } finally {
-      this.activeDiagnosingDomain = null;
+      this.isBatchRefreshing = false;
     }
   }
 

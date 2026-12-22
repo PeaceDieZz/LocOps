@@ -89,12 +89,16 @@
         {#if diagnostic}
           {#if diagnostic.issues.some((i) => i.severity === 'error')}
             <Badge variant="danger" size="sm" dot pill>{t('dns.statusError')}</Badge>
-          {:else if diagnostic.is_loopback && endpointHealthy && diagnostic.issues.every((i) => i.severity !== 'error')}
-            <Badge variant="success" size="sm" dot pill>{t('dns.statusHealthy')}</Badge>
-          {:else if diagnostic.is_loopback && !endpointHealthy}
+          {:else if diagnostic.issues.some((i) => i.severity === 'warning')}
+            <Badge variant="warning" size="sm" dot pill>{t('dns.statusWarning')}</Badge>
+          {:else if !endpointHealthy}
             <Badge variant="warning" size="sm" dot pill>{t('dns.statusTargetUnreachable')}</Badge>
           {:else}
-            <Badge variant="warning" size="sm" dot pill>{t('dns.statusWarning')}</Badge>
+            <Badge variant="success" size="sm" dot pill>
+              {diagnostic.kind === 'public_fqdn' && !diagnostic.is_loopback
+                ? t('dns.statusHealthyPublic')
+                : t('dns.statusHealthy')}
+            </Badge>
           {/if}
           <code
             class="rounded-[var(--radius-xs)] border border-border-subtle bg-background px-2 py-0.5 font-mono text-xs text-secondary-fg"
@@ -213,7 +217,11 @@
           {#if diagnostic.issues.length === 0}
             <div class="flex items-center gap-2 py-1 text-[13px] text-success-fg">
               <Icon name="check-circle" size={17} />
-              <span>{t('dns.noIssues')}</span>
+              <span>
+                {diagnostic.kind === 'public_fqdn' && !diagnostic.is_loopback
+                  ? t('dns.noIssuesPublic')
+                  : t('dns.noIssues')}
+              </span>
             </div>
           {:else}
             <div class="flex flex-col gap-2.5">
@@ -300,6 +308,13 @@
                 </div>
               {/each}
             </div>
+          {:else if diagnostic.kind === 'public_fqdn'}
+            <div
+              class="flex items-center gap-2 rounded-[var(--radius-sm)] border border-info-border bg-info-bg px-3 py-2 text-xs text-info-fg"
+            >
+              <Icon name="info" size={15} class="shrink-0" />
+              <span>{t('dns.hostsNotNeededPublic')}</span>
+            </div>
           {:else}
             <div
               class="flex items-center gap-2 rounded-[var(--radius-sm)] border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning-fg"
@@ -312,9 +327,14 @@
 
         <!-- Wire Records -->
         <section class="rounded-[var(--radius-md)] border border-border-subtle bg-surface p-4">
-          <h4 class="m-0 mb-3 text-xs font-semibold tracking-wider text-muted-fg uppercase">
-            {t('dns.wireRecords')}
-          </h4>
+          <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h4 class="m-0 text-xs font-semibold tracking-wider text-muted-fg uppercase">
+              {t('dns.wireRecords')}
+            </h4>
+            {#if diagnostic.public_dns_via_doh}
+              <Badge variant="info" size="sm" pill>DoH</Badge>
+            {/if}
+          </div>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div class="flex flex-col gap-1.5">
               <span class="text-[11px] font-semibold text-muted-fg uppercase">A (IPv4)</span>

@@ -171,4 +171,59 @@ describe('DomainService Reactive Operations', () => {
     });
     expect(res.matching_entries.length).toBe(1);
   });
+
+  it('refreshes only active routes missing or stale in cache unless forced', async () => {
+    const freshEpoch = Math.floor(Date.now() / 1000);
+    domainService.diagnosticsCache = {
+      'fresh.localhost': {
+        domain: 'fresh.localhost',
+        kind: 'localhost',
+        query_status: 'resolved',
+        a_records: ['127.0.0.1'],
+        aaaa_records: [],
+        cname_records: [],
+        is_loopback: true,
+        matches_expected_ip: true,
+        expected_ips: ['127.0.0.1'],
+        hosts_file: { path: '/etc/hosts', exists: true, total_entries: 0, matching_entries: [] },
+        issues: [],
+        latency_ms: 1,
+        checked_at_epoch_s: freshEpoch,
+      },
+    };
+
+    mockInvoke.mockImplementation(async (_cmd: string, args: { domain: string }) => ({
+      domain: args.domain,
+      kind: 'public_fqdn',
+      query_status: 'resolved',
+      system_ips: ['198.18.1.159'],
+      a_records: ['95.27.15.120'],
+      aaaa_records: [],
+      cname_records: [],
+      public_dns_via_doh: true,
+      is_loopback: false,
+      matches_expected_ip: true,
+      expected_ips: [],
+      hosts_file: { path: '/etc/hosts', exists: true, total_entries: 0, matching_entries: [] },
+      issues: [],
+      latency_ms: 14,
+      checked_at_epoch_s: freshEpoch,
+    }));
+
+    await domainService.refreshRouteDiagnostics([
+      { domain: 'fresh.localhost', status: 'Active', target: { host: '127.0.0.1', port: 3000 } },
+      { domain: 'inactive.test', status: 'Inactive', target: { host: '127.0.0.1', port: 3001 } },
+      { domain: 'borg.webdevs.fun', status: 'Active', target: { host: '127.0.0.1', port: 8188 } },
+    ]);
+
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+    expect(mockInvoke).toHaveBeenCalledWith('domain_diagnose', {
+      domain: 'borg.webdevs.fun',
+      customExpectedIp: null,
+      targetHost: '127.0.0.1',
+      targetPort: 8188,
+    });
+    expect(domainService.getCachedDiagnostic('borg.webdevs.fun')?.public_dns_via_doh).toBe(true);
+    expect(domainService.isBatchRefreshing).toBe(false);
+  });
 });

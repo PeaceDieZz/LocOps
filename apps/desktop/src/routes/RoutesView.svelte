@@ -25,6 +25,7 @@
   import { isLocalDomain, routeService } from '../shared/routes/routeService.svelte';
   import { certificateService } from '../shared/certificates/certificateService.svelte';
   import { navigationStore } from '../shared/layout/navigation.svelte';
+  import { isTauriEnvironment } from '../shared/layout/window';
   import DnsDiagnosticModal from '../shared/domains/DnsDiagnosticModal.svelte';
   import RouteModal from '../shared/routes/RouteModal.svelte';
   import RoutePreviewModal from '../shared/routes/RoutePreviewModal.svelte';
@@ -88,8 +89,15 @@
   });
 
   onMount(() => {
-    routeService.loadRoutes().catch(() => {});
-    domainService.loadDomains().catch(() => {});
+    void (async () => {
+      await Promise.all([
+        routeService.loadRoutes().catch(() => []),
+        domainService.loadDomains().catch(() => []),
+      ]);
+      if (isTauriEnvironment() && routeService.routes.length > 0) {
+        void domainService.refreshRouteDiagnostics(routeService.routes);
+      }
+    })();
     certificateService.loadCertificates().catch(() => {});
   });
 
@@ -150,9 +158,13 @@
     isDiagnosticOpen = true;
   }
 
-  function getDnsStatusVariant(domain: string): 'healthy' | 'warning' | 'error' | 'unchecked' {
+  function getDnsStatusVariant(
+    domain: string
+  ): 'healthy' | 'warning' | 'error' | 'checking' | 'unchecked' {
     const diag = domainService.getCachedDiagnostic(domain);
-    if (!diag) return 'unchecked';
+    if (!diag) {
+      return domainService.checkingDomains[domain.trim().toLowerCase()] ? 'checking' : 'unchecked';
+    }
     if (diag.issues.some((i) => i.severity === 'error')) return 'error';
     if (diag.issues.some((i) => i.severity === 'warning')) return 'warning';
     if (
@@ -164,6 +176,11 @@
       return 'warning';
     }
     return 'healthy';
+  }
+
+  async function handleRefreshAllDns(): Promise<void> {
+    if (!isTauriEnvironment()) return;
+    await domainService.refreshRouteDiagnostics(routeService.routes, { force: true });
   }
 
   async function openInBrowser(route: Route): Promise<void> {
@@ -296,6 +313,23 @@
         />
 
         <div class="flex flex-wrap items-center gap-2">
+          <Tooltip text={t('routes.refreshDnsTooltip')}>
+            <Button
+              variant="secondary"
+              size="md"
+              onclick={handleRefreshAllDns}
+              disabled={domainService.isBatchRefreshing}
+              ariaLabel={t('routes.refreshDnsTooltip')}
+              testId="routes-refresh-dns-btn"
+            >
+              <Icon
+                name="globe"
+                size={14}
+                class={cn(domainService.isBatchRefreshing && 'animate-pulse text-accent')}
+              />
+              <span>{t('routes.refreshDnsBtn')}</span>
+            </Button>
+          </Tooltip>
           <Button
             variant="secondary"
             size="md"
@@ -512,6 +546,7 @@
                       dnsStatus === 'healthy' && 'bg-success-fg',
                       dnsStatus === 'warning' && 'bg-warning-fg',
                       dnsStatus === 'error' && 'bg-danger-fg',
+                      dnsStatus === 'checking' && 'bg-accent animate-pulse',
                       dnsStatus === 'unchecked' && 'bg-muted-fg'
                     )}
                   ></span>
@@ -644,8 +679,18 @@
     <RouteModal
       bind:open={isRouteModalOpen}
       {routeToEdit}
-      onsaved={() => {
+      onsaved={(savedRoute) => {
         isRouteModalOpen = false;
+        if (isTauriEnvironment()) {
+          void domainService
+            .diagnoseDomain(
+              savedRoute.domain,
+              undefined,
+              savedRoute.target.host,
+              savedRoute.target.port
+            )
+            .catch(() => {});
+        }
       }}
     />
 

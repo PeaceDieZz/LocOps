@@ -149,7 +149,8 @@ export type DnsIssueKind =
   | 'hosts_file_mismatch'
   | 'ipv6_mismatch'
   | 'cname_chain'
-  | 'rfc6761_loopback_ready';
+  | 'rfc6761_loopback_ready'
+  | 'vpn_fake_ip_detected';
 
 export interface DnsIssue {
   kind: DnsIssueKind;
@@ -184,9 +185,11 @@ export interface DnsDiagnosticResult {
   domain: string;
   kind: DomainKind;
   query_status: DnsQueryStatus;
+  system_ips?: string[];
   a_records: string[];
   aaaa_records: string[];
   cname_records: string[];
+  public_dns_via_doh?: boolean;
   is_loopback: boolean;
   matches_expected_ip: boolean;
   expected_ips: string[];
