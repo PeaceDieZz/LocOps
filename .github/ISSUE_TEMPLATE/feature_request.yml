@@ -1,0 +1,26 @@
+name: Предложить улучшение / Feature Request
+description: Предложите новую возможность или улучшение интерфейса / Suggest an enhancement for LocOps
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Какую задачу это решает / Problem or use case
+      description: Опишите реальный сценарий (локальная разработка, Docker, публикация через роутер/DDNS и т.д.).
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Предлагаемое решение / Proposed solution
+      description: Как это должно выглядеть или работать в интерфейсе LocOps?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Альтернативы и дополнительный контекст / Alternatives or extra context
+      description: Как вы решаете эту задачу сейчас?

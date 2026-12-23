@@ -1,0 +1,64 @@
+name: Сообщить об ошибке / Bug Report
+description: Опишите проблему в LocOps, приложив очищенный диагностический отчёт / Report a bug with a redacted diagnostic bundle
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за отчёт! Пожалуйста, **не прикладывайте** открытые пароли, API-токены или приватные ключи.
+        В самом приложении есть кнопка **«Экспорт отчёта»** — она автоматически удаляет секреты перед сохранением JSON.
+
+  - type: input
+    id: version
+    attributes:
+      label: Версия LocOps / LocOps version
+      description: Можно посмотреть в заголовке окна или в «Настройки → Система».
+      placeholder: v0.8.5
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Версия Windows / OS version
+      options:
+        - Windows 11 (x64)
+        - Windows 10 (x64)
+        - Другое / Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Что пошло не так / What happened?
+      description: Кратко опишите проблему и что должно было произойти вместо этого.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Шаги воспроизведения / Steps to reproduce
+      placeholder: |
+        1. Открыл вкладку ...
+        2. Создал маршрут / запустил диагностику ...
+        3. Получил ошибку ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Диагностический отчёт или логи / Redacted diagnostic report (optional)
+      description: Вставьте JSON-отчёт из «Диагностика сети → Экспорт отчёта» (пароли и токены уже вырезаны).
+      render: json
+
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Проверка безопасности / Secret safety check
+      options:
+        - label: Подтверждаю, что в отчёте нет паролей, токенов и приватных ключей / Confirmed no secrets or private keys are included
+          required: true

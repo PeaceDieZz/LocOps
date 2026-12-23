@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Вопросы, роутер/DDNS и идеи · Q&A & Discussions
+    url: https://github.com/PeaceDieZz/LocOps/discussions
+    about: Задать вопрос по настройке портов, DDNS, Docker или обсудить новую идею.
+  - name: Сайт и скачивание · LocOps Website
+    url: https://locops.webdevs.fun
+    about: Описание возможностей, интерактивное превью интерфейса и актуальные сборки Windows.
