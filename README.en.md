@@ -6,8 +6,9 @@
 
 **Desktop manager for local & public domains, Caddy HTTPS routing, and Windows Firewall ports**
 
-[Русский](README.md) · **English**
+[Русский](README.md) · **English** · [Website](https://locops.webdevs.fun/en/)
 
+[![Website](https://img.shields.io/badge/Website-locops.webdevs.fun-D6296F?style=flat-square)](https://locops.webdevs.fun/en/)
 ![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4?style=flat-square&logo=windows)
 ![Gateway](https://img.shields.io/badge/Gateway-Caddy-16A34A?style=flat-square)
 ![Interface](https://img.shields.io/badge/UI-RU%20%2F%20EN-475569?style=flat-square)

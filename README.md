@@ -6,8 +6,9 @@
 
 **Удобный менеджер локальных доменов, HTTPS, прокси-маршрутов Caddy и портов для Windows**
 
-**Русский** · [English](README.en.md)
+**Русский** · [English](README.en.md) · [Сайт проекта](https://locops.webdevs.fun)
 
+[![Сайт](https://img.shields.io/badge/Сайт-locops.webdevs.fun-D6296F?style=flat-square)](https://locops.webdevs.fun)
 ![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4?style=flat-square&logo=windows)
 ![Gateway](https://img.shields.io/badge/Шлюз-Caddy-16A34A?style=flat-square)
 ![Interface](https://img.shields.io/badge/Язык-RU%20%2F%20EN-475569?style=flat-square)
