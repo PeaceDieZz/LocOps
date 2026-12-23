@@ -1,1 +1,0 @@
-import"../chunks/DG-CLoQG.js";import{t as e}from"../chunks/CmRfSENB.js";function t(t){e(t,{locale:`ru`})}export{t as component};

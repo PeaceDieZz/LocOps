@@ -1,0 +1,1 @@
+import"../chunks/DG-CLoQG.js";import{t as e}from"../chunks/ChtUi0v-.js";function t(t){e(t,{locale:`en`})}export{t as component};
