@@ -1,0 +1,21 @@
+{
+  "name": "LocOps",
+  "short_name": "LocOps",
+  "description": "Local domains, automatic HTTPS, Windows Firewall & Docker route control for Windows.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090913",
+  "theme_color": "#090913",
+  "icons": [
+    {
+      "src": "/icon-128.png",
+      "sizes": "128x128",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-256.png",
+      "sizes": "256x256",
+      "type": "image/png"
+    }
+  ]
+}
