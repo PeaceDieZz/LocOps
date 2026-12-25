@@ -477,7 +477,6 @@ export const enUS: Record<string, string> = {
   'settings.theme.active': 'Active',
   'settings.theme.apply': 'Apply',
   'settings.theme.preview': 'Preview',
-  'settings.theme.reset': 'Reset to Default',
   'settings.theme.refresh': 'Refresh Themes',
   'settings.theme.openFolder': 'Open Themes Folder',
   'settings.theme.exportTemplate': 'Export Template',

@@ -369,6 +369,17 @@ pub fn build_tray<R: Runtime>(app: &tauri::App<R>) -> Result<TrayIcon<R>, tauri:
             })
             .build(app)?;
 
+        // Pre-warm hidden tray popup shortly after startup so WebView fonts, locale, and theme
+        // settle before the first right-click instead of causing a visible first-open text jump.
+        let warm_handle = app.handle().clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let handle_for_main = warm_handle.clone();
+            let _ = warm_handle.run_on_main_thread(move || {
+                let _ = ensure_tray_menu_window(&handle_for_main);
+            });
+        });
+
         Ok(tray)
     }
 
@@ -417,6 +428,17 @@ pub fn build_tray<R: Runtime>(app: &tauri::App<R>) -> Result<TrayIcon<R>, tauri:
                 }
             })
             .build(app)?;
+
+        // Pre-warm hidden tray popup shortly after startup so WebView fonts, locale, and theme
+        // settle before the first right-click instead of causing a visible first-open text jump.
+        let warm_handle = app.handle().clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let handle_for_main = warm_handle.clone();
+            let _ = warm_handle.run_on_main_thread(move || {
+                let _ = ensure_tray_menu_window(&handle_for_main);
+            });
+        });
 
         Ok(tray)
     }

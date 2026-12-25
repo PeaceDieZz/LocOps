@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { t, formatPackDiagnostic, localizationStore } from '../i18n/localizationService.svelte';
   import { Badge, Button, Icon, RadioGroup, SearchInput, Tabs, densityStore, cn } from '../ui';
-  import { themeStore, DEFAULT_THEME_ID, resolveThemeDescription } from '../theme';
+  import { themeStore, resolveThemeDescription } from '../theme';
   import { notificationService } from '../notifications/notificationService.svelte';
   import type { DensityMode } from '../../types/tokens';
 
@@ -170,16 +170,6 @@
           <Icon name="download" size={13} />
           <span>{t('settings.theme.downloadTemplate')}</span>
         </Button>
-        {#if themeStore.activeThemeId !== DEFAULT_THEME_ID}
-          <Button
-            variant="ghost"
-            size="sm"
-            onclick={() => void themeStore.resetToDefault()}
-            testId="reset-theme-btn"
-          >
-            {t('settings.theme.reset')}
-          </Button>
-        {/if}
       </div>
 
       <div class="flex flex-wrap items-center gap-2">

@@ -2,7 +2,7 @@
 @font-face {
   font-family: 'Inter Variable';
   font-style: normal;
-  font-display: swap;
+  font-display: block;
   font-weight: 100 900;
   src: url(@fontsource-variable/inter/files/inter-cyrillic-ext-wght-normal.woff2)
     format('woff2-variations');
@@ -12,7 +12,7 @@
 @font-face {
   font-family: 'Inter Variable';
   font-style: normal;
-  font-display: swap;
+  font-display: block;
   font-weight: 100 900;
   src: url(@fontsource-variable/inter/files/inter-cyrillic-wght-normal.woff2)
     format('woff2-variations');
@@ -22,7 +22,7 @@
 @font-face {
   font-family: 'Inter Variable';
   font-style: normal;
-  font-display: swap;
+  font-display: block;
   font-weight: 100 900;
   src: url(@fontsource-variable/inter/files/inter-latin-ext-wght-normal.woff2)
     format('woff2-variations');
@@ -35,7 +35,7 @@
 @font-face {
   font-family: 'Inter Variable';
   font-style: normal;
-  font-display: swap;
+  font-display: block;
   font-weight: 100 900;
   src: url(@fontsource-variable/inter/files/inter-latin-wght-normal.woff2)
     format('woff2-variations');
@@ -48,7 +48,7 @@
 @font-face {
   font-family: 'JetBrains Mono Variable';
   font-style: normal;
-  font-display: swap;
+  font-display: block;
   font-weight: 100 800;
   src: url(@fontsource-variable/jetbrains-mono/files/jetbrains-mono-cyrillic-ext-wght-normal.woff2)
     format('woff2-variations');
@@ -58,7 +58,7 @@
 @font-face {
   font-family: 'JetBrains Mono Variable';
   font-style: normal;
-  font-display: swap;
+  font-display: block;
   font-weight: 100 800;
   src: url(@fontsource-variable/jetbrains-mono/files/jetbrains-mono-cyrillic-wght-normal.woff2)
     format('woff2-variations');
@@ -68,7 +68,7 @@
 @font-face {
   font-family: 'JetBrains Mono Variable';
   font-style: normal;
-  font-display: swap;
+  font-display: block;
   font-weight: 100 800;
   src: url(@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-ext-wght-normal.woff2)
     format('woff2-variations');
@@ -81,7 +81,7 @@
 @font-face {
   font-family: 'JetBrains Mono Variable';
   font-style: normal;
-  font-display: swap;
+  font-display: block;
   font-weight: 100 800;
   src: url(@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2)
     format('woff2-variations');

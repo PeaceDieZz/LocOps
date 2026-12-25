@@ -136,12 +136,12 @@ describe('Theme Engine & Gallery (LOC-0016)', () => {
       expect(mockStyle['--accent-primary']).toBe('#bd93f9');
     });
 
-    it('resets to default locops-dark theme', async () => {
+    it('switches back to default locops-dark theme when applied', async () => {
       const store = new ThemeStore();
       await store.applyTheme('midnight');
       expect(store.activeThemeId).toBe('midnight');
 
-      await store.resetToDefault();
+      await store.applyTheme(DEFAULT_THEME_ID);
       expect(store.activeThemeId).toBe(DEFAULT_THEME_ID);
       expect(mockStorage['locops_theme_preference']).toBe(DEFAULT_THEME_ID);
       expect(mockStyle['--bg-canvas']).toBe('#090913');

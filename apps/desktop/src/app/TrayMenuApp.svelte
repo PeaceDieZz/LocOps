@@ -10,7 +10,7 @@
   import { routeService } from '../shared/routes/routeService.svelte';
   import { isTauriEnvironment } from '../shared/layout/window';
   import { trayService } from '../shared/layout/trayService.svelte';
-  import { Badge, Button, Icon, Switch, densityStore } from '../shared/ui';
+  import { Badge, Button, Icon, Switch, densityStore, cn } from '../shared/ui';
   import locopsLogo from '../assets/locops-logo.png';
   import type { NavigationView } from '../types/navigation';
   import type { AppSettings } from '../types/settings';
@@ -26,6 +26,7 @@
   let operatingAction = $state<'start' | 'stop' | 'restart' | null>(null);
   let actionError = $state<string | null>(null);
   let popupRootEl = $state<HTMLDivElement | null>(null);
+  let isReady = $state(false);
   let lastReportedHeight = 0;
 
   function syncPopupHeight(): void {
@@ -183,22 +184,39 @@
 
     let disposed = false;
     const unlisteners: Array<() => void> = [];
+    const readyFallbackTimer = window.setTimeout(() => {
+      if (!disposed) {
+        isReady = true;
+      }
+    }, 800);
 
     void (async () => {
-      const [loaded] = await Promise.all([
-        settingsService.initialize(),
-        localizationStore.loadCatalog(),
-      ]);
-      if (disposed) return;
+      try {
+        const fontsReady =
+          typeof document !== 'undefined' && document.fonts?.ready
+            ? document.fonts.ready.catch(() => undefined)
+            : Promise.resolve();
+        const [loaded] = await Promise.all([
+          settingsService.initialize(),
+          localizationStore.loadCatalog(),
+          fontsReady,
+        ]);
+        if (disposed) return;
 
-      notificationService.hydrateFromAppSettings(loaded, false);
-      await localizationStore.switchLocale(loaded.locale, false);
-      await themeStore.init();
-      await themeStore.applyTheme(loaded.themeId, false, false);
-      const validDensity: DensityMode = loaded.density === 'compact' ? 'compact' : 'comfortable';
-      densityStore.setDensity(validDensity, false);
-      await refreshRuntimeState();
-      syncPopupHeight();
+        notificationService.hydrateFromAppSettings(loaded, false);
+        await localizationStore.switchLocale(loaded.locale, false);
+        await themeStore.init();
+        await themeStore.applyTheme(loaded.themeId, false, false);
+        const validDensity: DensityMode = loaded.density === 'compact' ? 'compact' : 'comfortable';
+        densityStore.setDensity(validDensity, false);
+        await refreshRuntimeState();
+        syncPopupHeight();
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      } finally {
+        if (!disposed) {
+          isReady = true;
+        }
+      }
 
       if (!isTauriEnvironment() || disposed) return;
 
@@ -262,6 +280,7 @@
 
     return () => {
       disposed = true;
+      window.clearTimeout(readyFallbackTimer);
       resizeObserver?.disconnect();
       window.removeEventListener('keydown', handleKeyDown);
       unlisteners.forEach((unlisten) => unlisten());
@@ -269,7 +288,13 @@
   });
 </script>
 
-<div bind:this={popupRootEl} class="w-full bg-transparent">
+<div
+  bind:this={popupRootEl}
+  class={cn(
+    'w-full bg-transparent transition-opacity duration-75',
+    isReady ? 'opacity-100' : 'opacity-0'
+  )}
+>
   <div
     class="flex w-full flex-col overflow-hidden rounded-[12px] border border-border bg-surface p-2.5 text-foreground select-none"
   >

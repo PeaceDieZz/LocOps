@@ -479,7 +479,6 @@ export const ruRU: Record<string, string> = {
   'settings.theme.active': 'Активна',
   'settings.theme.apply': 'Применить',
   'settings.theme.preview': 'Предпросмотр',
-  'settings.theme.reset': 'Сбросить по умолчанию',
   'settings.theme.refresh': 'Обновить темы',
   'settings.theme.openFolder': 'Открыть папку тем',
   'settings.theme.exportTemplate': 'Шаблон JSON',

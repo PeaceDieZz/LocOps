@@ -662,10 +662,6 @@ export class ThemeStore {
     }
   }
 
-  async resetToDefault(): Promise<void> {
-    await this.applyTheme(DEFAULT_THEME_ID);
-  }
-
   async getTokens(id: string): Promise<Record<string, string>> {
     if (this.cachedTokens[id]) {
       return this.cachedTokens[id];
