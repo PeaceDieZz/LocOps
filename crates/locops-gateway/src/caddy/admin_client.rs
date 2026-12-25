@@ -150,12 +150,16 @@ impl LoopbackCaddyAdminClient {
             if let Some(close_bracket) = host_port.find(']') {
                 let ipv6_str = &host_port[1..close_bracket];
                 let remainder = &host_port[close_bracket + 1..];
-                let port = if let Some(port_str) = remainder.strip_prefix(':') {
+                let port = if remainder.is_empty() {
+                    2019
+                } else if let Some(port_str) = remainder.strip_prefix(':') {
                     port_str
                         .parse::<u16>()
                         .map_err(|e| DomainError::Validation(format!("invalid port: {e}")))?
                 } else {
-                    2019
+                    return Err(DomainError::Validation(
+                        "unexpected trailing characters after IPv6 bracket".into(),
+                    ));
                 };
                 (ipv6_str, port)
             } else {
@@ -223,12 +227,16 @@ impl LoopbackCaddyAdminClient {
     ) -> Result<(u16, String), AppError> {
         let mut buffer = Vec::new();
         let mut chunk = [0u8; 4096];
-        while buffer.len() < MAX_RESPONSE_BYTES {
+        loop {
             match stream.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(n) => {
-                    let remaining = MAX_RESPONSE_BYTES.saturating_sub(buffer.len());
-                    buffer.extend_from_slice(&chunk[..n.min(remaining)]);
+                    if buffer.len().saturating_add(n) > MAX_RESPONSE_BYTES {
+                        return Err(AppError::io(format!(
+                            "HTTP response from {addr} exceeded maximum allowed size ({MAX_RESPONSE_BYTES} bytes)"
+                        )));
+                    }
+                    buffer.extend_from_slice(&chunk[..n]);
                 }
                 Err(ref e)
                     if e.kind() == std::io::ErrorKind::WouldBlock
@@ -852,5 +860,40 @@ mod tests {
         let parsed_direct: serde_json::Value =
             serde_json::from_str(&direct_out).expect("valid direct json");
         assert!(parsed_direct.get("apps").is_some());
+    }
+
+    #[test]
+    fn test_admin_client_rejects_malformed_ipv6_suffix_and_oversized_response() {
+        assert!(
+            LoopbackCaddyAdminClient::parse_and_validate_loopback_endpoint("http://[::1]foo:2019")
+                .is_err()
+        );
+        assert!(
+            LoopbackCaddyAdminClient::parse_and_validate_loopback_endpoint("http://[::1]:2019")
+                .is_ok()
+        );
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req = [0u8; 512];
+                let _ = stream.read(&mut req);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3000000\r\n\r\n");
+                let chunk = vec![b'A'; 65536];
+                for _ in 0..48 {
+                    if stream.write_all(&chunk).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+
+        let client = LoopbackCaddyAdminClient::new();
+        let err = client
+            .get_active_config_json(&format!("http://127.0.0.1:{port}"), 2000)
+            .expect_err("oversized Admin API response must error instead of silent truncation");
+        assert!(err.to_string().contains("exceeded maximum allowed size"));
+        let _ = handle.join();
     }
 }

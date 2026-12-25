@@ -101,7 +101,12 @@ impl LinuxFirewallManager {
         ];
 
         if action == FirewallAction::Allow && !remote_ips.is_empty() {
-            args.push("-s".to_string());
+            let ip_flag = if direction == RuleDirection::Outbound {
+                "-d"
+            } else {
+                "-s"
+            };
+            args.push(ip_flag.to_string());
             args.push(remote_ips.join(","));
         }
 
@@ -144,6 +149,38 @@ impl LinuxFirewallManager {
         Ok(String::from_utf8_lossy(&output.stdout).to_string())
     }
 
+    /// Invokes `ip6tables` when available on the host, returning `Ok(None)` if not installed.
+    fn run_ip6tables(&self, args: &[String]) -> Result<Option<String>, HelperError> {
+        let candidates = [
+            "/usr/sbin/ip6tables",
+            "/sbin/ip6tables",
+            "/usr/bin/ip6tables",
+        ];
+        if !candidates.iter().any(|p| std::path::Path::new(p).exists()) {
+            return Ok(None);
+        }
+        let ip6tables_bin = super::resolve_root_owned_system_binary(&candidates, "ip6tables")
+            .map_err(|e| HelperError::new(HelperErrorCode::ExecutionFailed, e.message))?;
+        let mut cmd = Command::new(&ip6tables_bin);
+        cmd.args(args);
+        let output = run_command_with_timeout(&mut cmd, DEFAULT_COMMAND_TIMEOUT).map_err(|e| {
+            HelperError::new(
+                HelperErrorCode::ExecutionFailed,
+                format!("Failed to invoke ip6tables {:?}: {e}", args),
+            )
+        })?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(HelperError::new(
+                HelperErrorCode::ExecutionFailed,
+                format!("ip6tables {:?} failed: {stderr}", args),
+            ));
+        }
+
+        Ok(Some(String::from_utf8_lossy(&output.stdout).to_string()))
+    }
+
     /// Inspects whether a specific rule currently exists in Linux `iptables` by exact comment match.
     pub fn query_rule(&self, rule_id: &str) -> Result<FirewallRuleSnapshot, HelperError> {
         let comment = Self::format_rule_comment(rule_id);
@@ -172,7 +209,7 @@ impl LinuxFirewallManager {
         })
     }
 
-    /// Removes all rules across INPUT and OUTPUT whose `--comment` matches the exact rule ID.
+    /// Removes all rules across INPUT and OUTPUT (both IPv4 and IPv6) whose `--comment` matches the exact rule ID.
     fn remove_matching_rules(&self, rule_id: &str) -> Result<(), HelperError> {
         for chain in &["INPUT", "OUTPUT"] {
             let args = vec!["-S".to_string(), (*chain).to_string()];
@@ -181,6 +218,15 @@ impl LinuxFirewallManager {
                 if iptables_line_matches_rule_id(line, rule_id) {
                     if let Some(delete_args) = build_iptables_delete_args(line) {
                         self.run_iptables(&delete_args)?;
+                    }
+                }
+            }
+            if let Some(stdout6) = self.run_ip6tables(&args)? {
+                for line in stdout6.lines() {
+                    if iptables_line_matches_rule_id(line, rule_id) {
+                        if let Some(delete_args) = build_iptables_delete_args(line) {
+                            let _ = self.run_ip6tables(&delete_args)?;
+                        }
                     }
                 }
             }
@@ -283,15 +329,33 @@ impl LinuxFirewallManager {
             }
         }
 
-        let add_args =
-            Self::build_add_rule_args(rule_id, direction, action, protocol, port, remote_ips);
-        if let Err(e) = self.run_iptables(&add_args) {
-            let rollback_ok = self.restore_baseline(rule_id, &before_state);
-            return Err(HelperError::new(
-                HelperErrorCode::ExecutionFailed,
-                format!("Failed to apply iptables rule: {}", e.message),
-            )
-            .with_rollback(true, rollback_ok));
+        let (ipv6_ips, ipv4_ips): (Vec<String>, Vec<String>) =
+            remote_ips.iter().cloned().partition(|ip| ip.contains(':'));
+
+        if !(action == FirewallAction::Allow && !remote_ips.is_empty() && ipv4_ips.is_empty()) {
+            let add_args =
+                Self::build_add_rule_args(rule_id, direction, action, protocol, port, &ipv4_ips);
+            if let Err(e) = self.run_iptables(&add_args) {
+                let rollback_ok = self.restore_baseline(rule_id, &before_state);
+                return Err(HelperError::new(
+                    HelperErrorCode::ExecutionFailed,
+                    format!("Failed to apply iptables rule: {}", e.message),
+                )
+                .with_rollback(true, rollback_ok));
+            }
+        }
+
+        if action == FirewallAction::Block || remote_ips.is_empty() || !ipv6_ips.is_empty() {
+            let add_args_v6 =
+                Self::build_add_rule_args(rule_id, direction, action, protocol, port, &ipv6_ips);
+            if let Err(e) = self.run_ip6tables(&add_args_v6) {
+                let rollback_ok = self.restore_baseline(rule_id, &before_state);
+                return Err(HelperError::new(
+                    HelperErrorCode::ExecutionFailed,
+                    format!("Failed to apply ip6tables rule: {}", e.message),
+                )
+                .with_rollback(true, rollback_ok));
+            }
         }
 
         let after_state = self.query_rule(rule_id)?;

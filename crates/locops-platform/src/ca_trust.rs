@@ -179,14 +179,33 @@ fn find_windows_trusted_caddy_local_ca() -> Option<(String, String)> {
 
 #[cfg(target_os = "linux")]
 fn find_linux_trusted_caddy_local_ca() -> Option<(String, String)> {
+    use std::io::Read;
+    const MAX_CERT_FILE_BYTES: u64 = 512 * 1024;
+
     for dir in ["/etc/ssl/certs", "/usr/local/share/ca-certificates"] {
         let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
         for entry in entries.flatten() {
-            let Ok(bytes) = std::fs::read(entry.path()) else {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
                 continue;
             };
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                continue;
+            }
+            let Ok(file) = std::fs::File::open(&path) else {
+                continue;
+            };
+            let mut bytes = Vec::new();
+            if file
+                .take(MAX_CERT_FILE_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .is_err()
+                || (bytes.len() as u64) > MAX_CERT_FILE_BYTES
+            {
+                continue;
+            }
             let text = String::from_utf8_lossy(&bytes);
             for block in x509_parser::pem::Pem::iter_from_buffer(text.as_bytes()).flatten() {
                 if block.label == "CERTIFICATE" && is_caddy_local_authority_root(&block.contents) {
@@ -205,11 +224,15 @@ fn find_linux_trusted_caddy_local_ca() -> Option<(String, String)> {
     None
 }
 
-#[cfg(windows)]
 fn extract_der_from_pem(pem_str: &str) -> Result<Vec<u8>, AppError> {
     use x509_parser::pem::parse_x509_pem;
     let (_, pem) = parse_x509_pem(pem_str.as_bytes())
         .map_err(|e| AppError::platform(format!("Failed to parse CA root PEM certificate: {e}")))?;
+    x509_parser::parse_x509_certificate(&pem.contents).map_err(|e| {
+        AppError::platform(format!(
+            "CA root PEM contains invalid X.509 DER payload: {e}"
+        ))
+    })?;
     Ok(pem.contents)
 }
 
@@ -664,5 +687,13 @@ mod tests {
             NativeCaTrustAdapter::compute_der_sha256_bytes(sample_der)
         );
         assert!(pem_matches_der_thumbprint(&pem, &fp));
+    }
+
+    #[test]
+    fn extract_der_from_pem_rejects_invalid_x509_der() {
+        let bogus_pem = encode_der_as_pem(b"not-a-valid-x509-certificate");
+        let err = extract_der_from_pem(&bogus_pem)
+            .expect_err("malformed non-X.509 DER payload inside PEM must be rejected");
+        assert!(err.to_string().contains("invalid X.509 DER"));
     }
 }

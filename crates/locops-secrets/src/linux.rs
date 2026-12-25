@@ -267,7 +267,7 @@ mod dbus_secret_service {
 #[derive(Debug, Clone)]
 pub struct LinuxSecretStore {
     use_dbus: bool,
-    fallback_vault: EncryptedFileVault,
+    fallback_vault: Result<EncryptedFileVault, String>,
 }
 
 impl LinuxSecretStore {
@@ -276,18 +276,23 @@ impl LinuxSecretStore {
     #[must_use]
     pub fn new(vault_path: PathBuf) -> Self {
         let use_dbus = Self::is_secret_service_available();
-        let fallback_vault = EncryptedFileVault::new_with_local_keyfile(vault_path.clone())
-            .unwrap_or_else(|e| {
-                tracing::warn!(
-                    error = %e,
-                    "Failed initializing local keyfile vault; falling back to legacy machine-key vault"
-                );
-                EncryptedFileVault::new_with_machine_key(vault_path)
-            });
+        let fallback_vault = EncryptedFileVault::new_with_local_keyfile(vault_path).map_err(|e| {
+            tracing::error!(
+                error = %e,
+                "Failed initializing local keyfile vault; refusing silent fallback to legacy machine-key vault"
+            );
+            format!("Failed initializing local keyfile vault: {e}")
+        });
         Self {
             use_dbus,
             fallback_vault,
         }
+    }
+
+    fn vault(&self) -> Result<&EncryptedFileVault, AppError> {
+        self.fallback_vault
+            .as_ref()
+            .map_err(|msg| AppError::platform(msg.clone()))
     }
 
     /// Checks if a D-Bus session bus socket exists and exposes an unlocked FreeDesktop Secret Service collection.
@@ -339,7 +344,7 @@ impl SecretStorePort for LinuxSecretStore {
             return dbus_secret_service::set_secret(secret_ref, value)
                 .map_err(AppError::permission_denied);
         }
-        self.fallback_vault.set_secret(secret_ref, value)
+        self.vault()?.set_secret(secret_ref, value)
     }
 
     fn get_secret(&self, secret_ref: &SecretRef) -> Result<Option<SecretValue>, AppError> {
@@ -348,7 +353,7 @@ impl SecretStorePort for LinuxSecretStore {
             return dbus_secret_service::get_secret(secret_ref)
                 .map_err(AppError::permission_denied);
         }
-        self.fallback_vault.get_secret(secret_ref)
+        self.vault()?.get_secret(secret_ref)
     }
 
     fn delete_secret(&self, secret_ref: &SecretRef) -> Result<bool, AppError> {
@@ -357,7 +362,7 @@ impl SecretStorePort for LinuxSecretStore {
             return dbus_secret_service::delete_secret(secret_ref)
                 .map_err(AppError::permission_denied);
         }
-        self.fallback_vault.delete_secret(secret_ref)
+        self.vault()?.delete_secret(secret_ref)
     }
 
     fn list_secrets(&self, namespace: &str) -> Result<Vec<SecretRef>, AppError> {
@@ -366,20 +371,28 @@ impl SecretStorePort for LinuxSecretStore {
             return dbus_secret_service::list_secrets(namespace)
                 .map_err(AppError::permission_denied);
         }
-        self.fallback_vault.list_secrets(namespace)
+        self.vault()?.list_secrets(namespace)
     }
 
     fn check_health(&self) -> Result<SecretStoreHealth, AppError> {
-        let details = if self.use_dbus {
-            "FreeDesktop Secret Service D-Bus session active & unlocked".to_string()
+        let (is_available, details) = if self.use_dbus {
+            (
+                true,
+                "FreeDesktop Secret Service D-Bus session active & unlocked".to_string(),
+            )
+        } else if let Err(ref err) = self.fallback_vault {
+            (false, err.clone())
         } else {
-            "Headless / locked keyring Linux mode: Argon2id + AES-256-GCM encrypted vault active"
-                .to_string()
+            (
+                true,
+                "Headless / locked keyring Linux mode: Argon2id + AES-256-GCM encrypted vault active"
+                    .to_string(),
+            )
         };
 
         Ok(SecretStoreHealth {
             provider_name: self.provider_name().to_string(),
-            is_available: true,
+            is_available,
             is_system_vault: self.use_dbus,
             details: Some(details),
         })

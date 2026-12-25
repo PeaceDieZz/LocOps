@@ -9,11 +9,15 @@ use locops_core::domain::app_error::AppError;
 
 /// Default timeout for bounded OS utility invocations (10 seconds).
 pub const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+/// Maximum bytes captured from subprocess stdout or stderr (2 MiB).
+pub const MAX_SUBPROCESS_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
 /// Executes a prepared `Command` with an explicit timeout, draining stdout/stderr safely
 /// to avoid pipe deadlocks and terminating the child process if the timeout expires.
 pub fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<Output, AppError> {
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
     let mut child = cmd
         .spawn()
@@ -24,16 +28,20 @@ pub fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<
 
     let stdout_handle = thread::spawn(move || -> Vec<u8> {
         let mut buf = Vec::new();
-        if let Some(mut pipe) = stdout_pipe {
-            let _ = pipe.read_to_end(&mut buf);
+        if let Some(pipe) = stdout_pipe {
+            let _ = pipe
+                .take(MAX_SUBPROCESS_OUTPUT_BYTES as u64)
+                .read_to_end(&mut buf);
         }
         buf
     });
 
     let stderr_handle = thread::spawn(move || -> Vec<u8> {
         let mut buf = Vec::new();
-        if let Some(mut pipe) = stderr_pipe {
-            let _ = pipe.read_to_end(&mut buf);
+        if let Some(pipe) = stderr_pipe {
+            let _ = pipe
+                .take(MAX_SUBPROCESS_OUTPUT_BYTES as u64)
+                .read_to_end(&mut buf);
         }
         buf
     });
@@ -46,8 +54,8 @@ pub fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = stdout_handle.join();
-                    let _ = stderr_handle.join();
+                    // Detach reader threads on timeout so inherited pipe handles from grandchild
+                    // processes cannot hang the caller indefinitely.
                     return Err(AppError::platform(format!(
                         "Command timed out after {}ms",
                         timeout.as_millis()
@@ -58,8 +66,6 @@ pub fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = stdout_handle.join();
-                let _ = stderr_handle.join();
                 return Err(AppError::platform(format!(
                     "Failed while waiting for process: {e}"
                 )));

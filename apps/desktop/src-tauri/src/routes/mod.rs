@@ -659,10 +659,11 @@ pub fn handle_toggle_project_routes(
     Ok(updated_project_routes)
 }
 
-/// Probes an upstream host:port reachability.
+/// Probes an upstream host:port reachability with bounded timeout (100ms..=5000ms).
 #[must_use]
 pub fn handle_probe_backend(host: &str, port: u16, timeout_ms: Option<u64>) -> BackendProbeResult {
-    probe_upstream_target(host, port, timeout_ms.unwrap_or(1500))
+    let clamped_timeout = timeout_ms.unwrap_or(1500).clamp(100, 5000);
+    probe_upstream_target(host, port, clamped_timeout)
 }
 
 /// Generates a preview of the candidate Caddyfile from all active routes without
@@ -1357,5 +1358,16 @@ mod tests {
         .expect("enable all");
         assert_eq!(enabled.len(), 2);
         assert!(enabled.iter().all(|r| r.status == RouteStatus::Active));
+    }
+
+    #[test]
+    fn test_probe_backend_blocks_metadata_ip_and_clamps_timeout() {
+        let res = handle_probe_backend("169.254.169.254", 80, Some(60_000));
+        assert!(!res.is_reachable);
+        assert!(
+            res.message.contains("Refusing to probe") || res.message.contains("restricted"),
+            "unexpected probe message: {}",
+            res.message
+        );
     }
 }

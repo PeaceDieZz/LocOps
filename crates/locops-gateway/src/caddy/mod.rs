@@ -28,13 +28,17 @@ use std::time::{Duration, Instant};
 
 /// Default timeout for bounded Caddy CLI invocations (10 seconds).
 pub const DEFAULT_CADDY_CLI_TIMEOUT: Duration = Duration::from_secs(10);
+/// Maximum bytes captured from Caddy CLI stdout or stderr (2 MiB).
+const MAX_CADDY_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
-/// Executes a `Command` with an explicit timeout and pipe draining to prevent hangs.
+/// Executes a `Command` with an explicit timeout and bounded pipe draining to prevent hangs.
 pub(crate) fn run_command_with_timeout(
     cmd: &mut Command,
     timeout: Duration,
 ) -> Result<Output, String> {
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
     let mut child = cmd.spawn().map_err(|e| format!("failed to spawn: {e}"))?;
     let stdout_pipe = child.stdout.take();
@@ -42,16 +46,20 @@ pub(crate) fn run_command_with_timeout(
 
     let stdout_handle = thread::spawn(move || -> Vec<u8> {
         let mut buf = Vec::new();
-        if let Some(mut pipe) = stdout_pipe {
-            let _ = pipe.read_to_end(&mut buf);
+        if let Some(pipe) = stdout_pipe {
+            let _ = pipe
+                .take(MAX_CADDY_OUTPUT_BYTES as u64)
+                .read_to_end(&mut buf);
         }
         buf
     });
 
     let stderr_handle = thread::spawn(move || -> Vec<u8> {
         let mut buf = Vec::new();
-        if let Some(mut pipe) = stderr_pipe {
-            let _ = pipe.read_to_end(&mut buf);
+        if let Some(pipe) = stderr_pipe {
+            let _ = pipe
+                .take(MAX_CADDY_OUTPUT_BYTES as u64)
+                .read_to_end(&mut buf);
         }
         buf
     });
@@ -64,8 +72,6 @@ pub(crate) fn run_command_with_timeout(
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = stdout_handle.join();
-                    let _ = stderr_handle.join();
                     return Err(format!("process timed out after {}ms", timeout.as_millis()));
                 }
                 thread::sleep(Duration::from_millis(20));
@@ -73,8 +79,6 @@ pub(crate) fn run_command_with_timeout(
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = stdout_handle.join();
-                let _ = stderr_handle.join();
                 return Err(format!("failed waiting for process: {e}"));
             }
         }

@@ -269,23 +269,23 @@ impl LinuxServiceManager {
         // Reload systemd daemon
         if let Err(e) = self.run_systemctl(&["daemon-reload"]) {
             // Rollback unit file
-            Self::rollback_unit_file(&unit_path, backup_content.as_deref());
-            let _ = self.run_systemctl(&["daemon-reload"]);
-            return Err(e.with_rollback(true, true));
+            let file_ok = Self::rollback_unit_file(&unit_path, backup_content.as_deref());
+            let reload_ok = self.run_systemctl(&["daemon-reload"]).is_ok();
+            return Err(e.with_rollback(true, file_ok && reload_ok));
         }
 
         if auto_start {
             if let Err(e) = self.run_systemctl(&["enable", service_name]) {
-                Self::rollback_unit_file(&unit_path, backup_content.as_deref());
-                let _ = self.run_systemctl(&["daemon-reload"]);
-                return Err(e.with_rollback(true, true));
+                let file_ok = Self::rollback_unit_file(&unit_path, backup_content.as_deref());
+                let reload_ok = self.run_systemctl(&["daemon-reload"]).is_ok();
+                return Err(e.with_rollback(true, file_ok && reload_ok));
             }
 
             if let Err(e) = self.run_systemctl(&["start", service_name]) {
-                let _ = self.run_systemctl(&["disable", service_name]);
-                Self::rollback_unit_file(&unit_path, backup_content.as_deref());
-                let _ = self.run_systemctl(&["daemon-reload"]);
-                return Err(e.with_rollback(true, true));
+                let disable_ok = self.run_systemctl(&["disable", service_name]).is_ok();
+                let file_ok = Self::rollback_unit_file(&unit_path, backup_content.as_deref());
+                let reload_ok = self.run_systemctl(&["daemon-reload"]).is_ok();
+                return Err(e.with_rollback(true, disable_ok && file_ok && reload_ok));
             }
         }
 
@@ -303,11 +303,15 @@ impl LinuxServiceManager {
     }
 
     /// Rolls back unit file to previous content or deletes if new.
-    fn rollback_unit_file(unit_path: &Path, backup_content: Option<&[u8]>) {
+    fn rollback_unit_file(unit_path: &Path, backup_content: Option<&[u8]>) -> bool {
         if let Some(content) = backup_content {
-            let _ = fs::write(unit_path, content);
+            fs::write(unit_path, content).is_ok()
         } else {
-            let _ = fs::remove_file(unit_path);
+            match fs::remove_file(unit_path) {
+                Ok(()) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+                Err(_) => false,
+            }
         }
     }
 

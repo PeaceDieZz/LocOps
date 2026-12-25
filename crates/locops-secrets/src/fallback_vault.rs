@@ -224,6 +224,29 @@ impl EncryptedFileVault {
     }
 
     fn read_restricted_file(path: &Path) -> Result<Vec<u8>, AppError> {
+        const MAX_VAULT_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+        let meta = fs::symlink_metadata(path).map_err(|e| {
+            AppError::platform(format!("Failed inspecting file {}: {e}", path.display()))
+        })?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(AppError::platform(format!(
+                "Refusing non-regular or symlink vault file {}",
+                path.display()
+            )));
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                return Err(AppError::platform(format!(
+                    "Refusing reparse-point vault file {}",
+                    path.display()
+                )));
+            }
+        }
+
         let mut opts = OpenOptions::new();
         opts.read(true);
         #[cfg(target_os = "linux")]
@@ -231,13 +254,20 @@ impl EncryptedFileVault {
             use std::os::unix::fs::OpenOptionsExt;
             opts.custom_flags(libc::O_NOFOLLOW);
         }
-        let mut file = opts.open(path).map_err(|e| {
+        let file = opts.open(path).map_err(|e| {
             AppError::platform(format!("Failed reading file {}: {e}", path.display()))
         })?;
         let mut out = Vec::new();
-        std::io::Read::read_to_end(&mut file, &mut out).map_err(|e| {
+        let mut limited = std::io::Read::take(file, MAX_VAULT_FILE_BYTES + 1);
+        std::io::Read::read_to_end(&mut limited, &mut out).map_err(|e| {
             AppError::platform(format!("Failed reading bytes from {}: {e}", path.display()))
         })?;
+        if (out.len() as u64) > MAX_VAULT_FILE_BYTES {
+            return Err(AppError::platform(format!(
+                "Vault file {} exceeds maximum allowed size ({MAX_VAULT_FILE_BYTES} bytes)",
+                path.display()
+            )));
+        }
         Ok(out)
     }
 
@@ -258,12 +288,7 @@ impl EncryptedFileVault {
             return Ok(HashMap::new());
         }
 
-        let raw_data = fs::read(&self.vault_path).map_err(|e| {
-            AppError::platform(format!(
-                "Failed to read vault file {}: {e}",
-                self.vault_path.display()
-            ))
-        })?;
+        let raw_data = Self::read_restricted_file(&self.vault_path)?;
 
         if raw_data.len() < VAULT_MAGIC_V1.len() + NONCE_SIZE {
             return Err(AppError::platform("Corrupt vault file: invalid file size"));
@@ -883,5 +908,17 @@ mod tests {
         let rec_dbg = format!("{record:?}");
         assert!(!rec_dbg.contains("PRIVATE_KEY_MATERIAL"));
         assert!(rec_dbg.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn test_vault_rejects_oversized_file() {
+        let dir = tempdir().expect("tempdir");
+        let vault_path = dir.path().join("huge.enc");
+        fs::write(&vault_path, vec![b'X'; (4 * 1024 * 1024) + 128]).unwrap();
+        let vault = EncryptedFileVault::new_with_passphrase(vault_path, b"test-passphrase-12345");
+        let err = vault
+            .get_secret(&SecretRef::new("ns", "k"))
+            .expect_err("oversized vault must be rejected");
+        assert!(err.to_string().contains("exceeds maximum allowed size"));
     }
 }

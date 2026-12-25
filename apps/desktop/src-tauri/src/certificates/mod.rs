@@ -721,6 +721,21 @@ pub fn validate_ca_export_path(dest: &Path, paths: &AppPaths) -> Result<PathBuf,
             "CA export path cannot be empty or contain control characters",
         ));
     }
+    let has_unc_prefix = raw.starts_with("\\\\")
+        || raw.starts_with("//")
+        || matches!(
+            dest.components().next(),
+            Some(Component::Prefix(p))
+                if matches!(
+                    p.kind(),
+                    std::path::Prefix::UNC(_, _) | std::path::Prefix::VerbatimUNC(_, _)
+                )
+        );
+    if has_unc_prefix {
+        return Err(AppError::validation(
+            "CA export destination cannot be a UNC network path",
+        ));
+    }
     if !dest.is_absolute() {
         return Err(AppError::validation(
             "CA export destination path must be absolute",
@@ -752,6 +767,17 @@ pub fn validate_ca_export_path(dest: &Path, paths: &AppPaths) -> Result<PathBuf,
                     "CA export path cannot traverse symbolic link '{}'",
                     ancestor.display()
                 )));
+            }
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::fs::MetadataExt;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+                if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                    return Err(AppError::validation(format!(
+                        "CA export path cannot traverse reparse point '{}'",
+                        ancestor.display()
+                    )));
+                }
             }
         }
     }
@@ -1303,5 +1329,24 @@ mod tests {
         assert!(status.root_cert_pem.is_some());
         assert!(!status.thumbprint_sha256.is_empty());
         assert!(status.remediation_hint.is_none());
+    }
+
+    #[test]
+    fn test_validate_ca_export_path_rejects_unc_and_traversal() {
+        let dir = tempdir().expect("tempdir");
+        let paths = AppPaths {
+            data_dir: dir.path().join("data"),
+            config_dir: dir.path().join("config"),
+            log_dir: dir.path().join("logs"),
+            cache_dir: dir.path().join("cache"),
+            resource_dir: dir.path().join("bundle"),
+        };
+
+        assert!(validate_ca_export_path(Path::new(r"\\attacker\share\ca.crt"), &paths).is_err());
+        assert!(validate_ca_export_path(Path::new("//attacker/share/ca.pem"), &paths).is_err());
+        assert!(
+            validate_ca_export_path(&dir.path().join("..").join("escape.crt"), &paths).is_err()
+        );
+        assert!(validate_ca_export_path(&dir.path().join("exported-root.crt"), &paths).is_ok());
     }
 }
