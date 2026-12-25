@@ -55,7 +55,8 @@ pub fn open_database<P: AsRef<Path>>(path: P) -> Result<Connection, StorageError
     restrict_unix_db_permissions(path_ref);
 
     // Check schema version BEFORE mutating PRAGMA journal_mode = WAL on newer-version DB files
-    let existing_version: usize = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+    let existing_version_raw: i64 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+    let existing_version = usize::try_from(existing_version_raw).unwrap_or(0);
     if existing_version > crate::migrations::CURRENT_SCHEMA_VERSION {
         return Err(StorageError::IncompatibleSchemaVersion {
             found: existing_version,

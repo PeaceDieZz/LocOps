@@ -294,7 +294,7 @@ impl RouteRepositoryPort for SqliteRouteRepository {
         )
         .map_err(|e| match e {
             rusqlite::Error::SqliteFailure(err, _)
-                if err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY =>
+                if err.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY =>
             {
                 DomainError::Repository(format!(
                     "Foreign key violation: referenced project '{}' does not exist",
@@ -302,7 +302,7 @@ impl RouteRepositoryPort for SqliteRouteRepository {
                 ))
             }
             rusqlite::Error::SqliteFailure(err, _)
-                if err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
+                if err.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
             {
                 DomainError::RouteConflict(format!(
                     "Domain '{}' is already assigned to another route",

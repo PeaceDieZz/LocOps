@@ -76,8 +76,8 @@ pub const CURRENT_SCHEMA_VERSION: usize = 11;
 /// Retrieves the current schema version from SQLite PRAGMA user_version.
 pub fn get_user_version(conn: &Connection) -> Result<usize, StorageError> {
     let mut stmt = conn.prepare("PRAGMA user_version;")?;
-    let version: usize = stmt.query_row([], |row| row.get(0))?;
-    Ok(version)
+    let version: i64 = stmt.query_row([], |row| row.get(0))?;
+    Ok(usize::try_from(version).unwrap_or(0))
 }
 
 /// Sets the SQLite schema version in PRAGMA user_version.

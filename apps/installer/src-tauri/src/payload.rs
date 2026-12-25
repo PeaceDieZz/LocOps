@@ -360,9 +360,11 @@ where
         let entry = archive
             .by_index(idx)
             .map_err(|e| InstallerError::integrity(format!("Failed inspecting zip entry: {e}")))?;
-        let name = entry.name();
-        if name != MANIFEST_ENTRY_NAME {
-            validate_safe_rel_path(name)?;
+        let name = entry
+            .name()
+            .map_err(|e| InstallerError::integrity(format!("Invalid zip entry name: {e}")))?;
+        if name.as_ref() != MANIFEST_ENTRY_NAME {
+            validate_safe_rel_path(name.as_ref())?;
         }
     }
 

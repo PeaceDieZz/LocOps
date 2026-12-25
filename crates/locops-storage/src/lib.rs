@@ -342,24 +342,23 @@ impl SqliteStorage {
 
         let schema_version = get_user_version(&conn)?;
 
-        let projects_count: usize =
+        let projects_count: i64 =
             conn.query_row("SELECT COUNT(*) FROM projects;", [], |r| r.get(0))?;
 
-        let routes_count: usize =
-            conn.query_row("SELECT COUNT(*) FROM routes;", [], |r| r.get(0))?;
+        let routes_count: i64 = conn.query_row("SELECT COUNT(*) FROM routes;", [], |r| r.get(0))?;
 
-        let domains_count: usize =
+        let domains_count: i64 =
             conn.query_row("SELECT COUNT(*) FROM domains;", [], |r| r.get(0))?;
 
-        let certificates_count: usize =
+        let certificates_count: i64 =
             conn.query_row("SELECT COUNT(*) FROM certificates;", [], |r| r.get(0))?;
 
         Ok(StorageStats {
             schema_version,
-            projects_count,
-            routes_count,
-            domains_count,
-            certificates_count,
+            projects_count: usize::try_from(projects_count).unwrap_or(0),
+            routes_count: usize::try_from(routes_count).unwrap_or(0),
+            domains_count: usize::try_from(domains_count).unwrap_or(0),
+            certificates_count: usize::try_from(certificates_count).unwrap_or(0),
         })
     }
 }
