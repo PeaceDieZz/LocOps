@@ -1,7 +1,7 @@
 name: Предложить улучшение / Feature Request
 description: Предложите новую возможность или улучшение интерфейса / Suggest an enhancement for LocOps
-title: "[Feature]: "
-labels: ["enhancement"]
+title: '[Feature]: '
+labels: ['enhancement']
 body:
   - type: textarea
     id: problem

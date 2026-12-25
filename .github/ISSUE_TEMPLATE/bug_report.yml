@@ -1,7 +1,7 @@
 name: Сообщить об ошибке / Bug Report
 description: Опишите проблему в LocOps, приложив очищенный диагностический отчёт / Report a bug with a redacted diagnostic bundle
-title: "[Bug]: "
-labels: ["bug"]
+title: '[Bug]: '
+labels: ['bug']
 body:
   - type: markdown
     attributes:
