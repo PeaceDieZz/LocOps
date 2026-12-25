@@ -75,6 +75,7 @@
 
 <Modal open={isOpen} onclose={onClose} title={t('certificates.modalTitle')} size="lg">
   {#if certificate}
+    {@const validityTone = getCertificateValidityTone(certificate)}
     <div class="flex flex-col gap-4">
       <!-- Header Banner -->
       <div
@@ -183,7 +184,6 @@
             <span class="text-[13px] text-foreground">
               {formatDate(certificate.not_after_epoch_s)}
             </span>
-            {@const validityTone = getCertificateValidityTone(certificate)}
             <Badge
               variant={validityTone === 'danger'
                 ? 'danger'

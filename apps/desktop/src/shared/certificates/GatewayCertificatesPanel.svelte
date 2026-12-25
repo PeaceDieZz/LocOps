@@ -303,6 +303,7 @@
         class="divide-y divide-border-subtle overflow-hidden rounded-[var(--radius-md)] border border-border-subtle bg-background"
       >
         {#each certificates as cert (cert.id)}
+          {@const validityTone = getCertificateValidityTone(cert)}
           <div
             class="grid grid-cols-1 items-center gap-3 px-4 py-3 transition-colors hover:bg-surface-hover/40 md:grid-cols-[2.1fr_1.2fr_0.9fr_1fr_1.3fr_128px]"
           >
@@ -330,7 +331,6 @@
 
             <!-- Validity -->
             <div>
-              {@const validityTone = getCertificateValidityTone(cert)}
               <span
                 class={cn(
                   'font-mono text-xs tabular-nums',
