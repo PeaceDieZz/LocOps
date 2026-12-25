@@ -1,9 +1,9 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { invoke } from '@tauri-apps/api/core';
   import { localizationStore, formatAppError, t } from '../i18n/localizationService.svelte';
   import { isTauriEnvironment } from '../layout/window';
   import { firewallService } from '../firewall/firewallService.svelte';
+  import { gatewayConfigService } from './gatewayConfigService.svelte';
   import { Button, Checkbox, CodeHighlight, Icon, Modal, Skeleton, Tabs } from '../ui';
   import ConfigDiffViewer from './ConfigDiffViewer.svelte';
   import type {
@@ -79,10 +79,7 @@
     isLoadingDiff = true;
     diffError = null;
     try {
-      const report = await invoke<ConfigDiffReport>('gateway_diff_config_snapshots', {
-        baseSnapshotId: null,
-        targetSnapshotId: snapshotId,
-      });
+      const report = await gatewayConfigService.diffConfigSnapshots(null, snapshotId);
       if (reqId === diffSeq) {
         diffReport = report;
       }

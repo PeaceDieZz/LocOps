@@ -1,6 +1,5 @@
 ﻿<script lang="ts">
   import { onMount } from 'svelte';
-  import { invoke } from '@tauri-apps/api/core';
   import { t } from '../shared/i18n/localizationService.svelte';
   import { Button, CopyButton, Icon, Select } from '../shared/ui';
   import { navigationStore } from '../shared/layout/navigation.svelte';
@@ -35,7 +34,7 @@
 
   async function checkVersion(): Promise<void> {
     try {
-      appVersion = await invoke<string>('get_app_version');
+      appVersion = await settingsService.getAppVersion();
     } catch {
       appVersion = '';
     }
@@ -43,7 +42,7 @@
 
   async function loadAppPaths(): Promise<void> {
     try {
-      appPaths = await invoke<AppPathsInfo>('app_get_paths');
+      appPaths = await settingsService.getAppPaths();
     } catch {
       appPaths = null;
     }
@@ -51,7 +50,7 @@
 
   async function loadCapabilities(): Promise<void> {
     try {
-      capabilities = await invoke<PlatformCapabilities>('platform_get_capabilities');
+      capabilities = await settingsService.getPlatformCapabilities();
     } catch {
       capabilities = null;
     }
@@ -59,7 +58,7 @@
 
   async function loadStorageInfo(): Promise<void> {
     try {
-      storageInfo = await invoke<StorageInfo>('storage_get_stats');
+      storageInfo = await settingsService.getStorageStats();
     } catch {
       storageInfo = null;
     }
@@ -67,7 +66,7 @@
 
   async function loadLogInfo(): Promise<void> {
     try {
-      logInfo = await invoke<LogInfo>('logging_get_info');
+      logInfo = await settingsService.getLoggingInfo();
     } catch {
       logInfo = null;
     }
@@ -76,7 +75,7 @@
   async function fetchRecentLogs(): Promise<void> {
     isLoadingLogs = true;
     try {
-      recentLogs = await invoke<string[]>('logging_get_recent_logs', { limit: 100 });
+      recentLogs = await settingsService.getRecentLogs(100);
       isShowingLogs = true;
     } catch {
       recentLogs = [];

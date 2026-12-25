@@ -61,6 +61,13 @@ class RouteService {
   lastProbeResults = $state<Record<string, BackendProbeResult>>({});
 
   /**
+   * Lists routes directly without modifying shared loading state.
+   */
+  async listRoutes(projectId?: string): Promise<Route[]> {
+    return invoke<Route[]>('routes_list', { projectId: projectId ?? null });
+  }
+
+  /**
    * Loads all routes from storage, optionally filtered by project.
    */
   async loadRoutes(projectId?: string): Promise<Route[]> {

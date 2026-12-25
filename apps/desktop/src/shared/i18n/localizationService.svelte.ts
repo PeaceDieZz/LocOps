@@ -243,6 +243,10 @@ export class LocalizationStore {
     }
   }
 
+  async openLocalesFolder(): Promise<void> {
+    await invoke('locale_open_folder');
+  }
+
   async saveTemplateToFile(): Promise<string | null> {
     if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
       return await invoke<string | null>('locale_save_template_file');

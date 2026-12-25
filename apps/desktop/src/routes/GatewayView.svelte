@@ -1,6 +1,5 @@
 ﻿<script lang="ts">
   import { onMount } from 'svelte';
-  import { invoke } from '@tauri-apps/api/core';
   import { t, formatAppError } from '../shared/i18n/localizationService.svelte';
   import {
     Badge,
@@ -15,12 +14,8 @@
   } from '../shared/ui';
   import { notificationService } from '../shared/notifications/notificationService.svelte';
   import { navigationStore } from '../shared/layout/navigation.svelte';
-  import {
-    gatewayService,
-    STORAGE_KEY_CUSTOM_BINARY,
-  } from '../shared/gateway/gatewayService.svelte';
+  import { gatewayService } from '../shared/gateway/gatewayService.svelte';
   import { settingsService } from '../shared/settings/settingsService.svelte';
-  import type { CaddyDiscoveryResult, CaddyLifecycleOutcome } from '../types/gateway';
   import { classifyGatewayServiceErrorKey } from '../shared/gateway/gatewayErrors';
   import { routeService } from '../shared/routes/routeService.svelte';
   import GatewayConfigPanel from '../shared/gateway/GatewayConfigPanel.svelte';
@@ -94,12 +89,9 @@
 
   async function selectBinaryFile(): Promise<void> {
     try {
-      const picked = await invoke<string | null>('gateway_caddy_select_binary');
+      const picked = await gatewayService.selectBinary();
       if (picked) {
         customBinaryPathInput = picked;
-        if (typeof window !== 'undefined') {
-          localStorage.setItem(STORAGE_KEY_CUSTOM_BINARY, picked);
-        }
         void settingsService.patchSettings({ caddyBinaryPath: picked });
         await refreshDiscovery(picked);
         notificationService.success(t('gateway.pathSaved'), picked);
@@ -118,9 +110,6 @@
       await resetCustomPath();
       return;
     }
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(STORAGE_KEY_CUSTOM_BINARY, trimmed);
-    }
     void settingsService.patchSettings({ caddyBinaryPath: trimmed });
     await refreshDiscovery(trimmed);
     if (discovery?.is_installed) {
@@ -132,9 +121,6 @@
 
   async function resetCustomPath(): Promise<void> {
     customBinaryPathInput = '';
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem(STORAGE_KEY_CUSTOM_BINARY);
-    }
     void settingsService.patchSettings({ caddyBinaryPath: null });
     await refreshDiscovery('');
     notificationService.info(t('gateway.pathReset'), '');
@@ -186,11 +172,11 @@
           ? customBinaryPathInput.trim()
           : settingsService.settings.caddyBinaryPath;
 
-      const outcome = await invoke<CaddyLifecycleOutcome>(`gateway_caddy_${action}`, {
-        serviceName: discovery?.service_name ?? null,
-        customBinaryPath: customPath && customPath.trim() !== '' ? customPath.trim() : null,
-      });
-      gatewayService.setDiscovery(outcome.discovery);
+      const outcome = await gatewayService.controlService(
+        action,
+        discovery?.service_name ?? null,
+        customPath && customPath.trim() !== '' ? customPath.trim() : null
+      );
       emitGatewayChanged();
       const sendDesktop = notificationService.settings.notify_gateway_status;
       if (outcome.success) {
@@ -223,11 +209,10 @@
     isOperating = true;
     operatingAction = 'download';
     try {
-      const discoveryResult = await invoke<CaddyDiscoveryResult>('gateway_caddy_download_bundled', {
-        installService: downloadInstallService,
-        autoStart: downloadInstallService ? downloadAutoStart : false,
-      });
-      gatewayService.setDiscovery(discoveryResult);
+      const discoveryResult = await gatewayService.downloadBundled(
+        downloadInstallService,
+        downloadInstallService ? downloadAutoStart : false
+      );
       emitGatewayChanged();
       const sendDesktop = notificationService.settings.notify_gateway_status;
       notificationService.success(
@@ -260,10 +245,7 @@
     isOperating = true;
     operatingAction = 'install';
     try {
-      const outcome = await invoke<CaddyLifecycleOutcome>('gateway_caddy_install_service', {
-        autoStart: installAutoStart,
-      });
-      gatewayService.setDiscovery(outcome.discovery);
+      const outcome = await gatewayService.installService(installAutoStart);
       emitGatewayChanged();
       const sendDesktop = notificationService.settings.notify_gateway_status;
       if (outcome.success) {
@@ -298,11 +280,10 @@
     operatingAction = 'uninstall';
     const prevService = discovery?.service_name;
     try {
-      const outcome = await invoke<CaddyLifecycleOutcome>('gateway_caddy_uninstall_service', {
-        serviceName: discovery?.service_name ?? null,
-        removeBundledFiles: Boolean(discovery?.bundled_binary_path) && uninstallRemoveFiles,
-      });
-      gatewayService.setDiscovery(outcome.discovery);
+      const outcome = await gatewayService.uninstallService(
+        discovery?.service_name ?? null,
+        Boolean(discovery?.bundled_binary_path) && uninstallRemoveFiles
+      );
       emitGatewayChanged();
       const sendDesktop = notificationService.settings.notify_gateway_status;
       if (outcome.success) {
@@ -336,7 +317,7 @@
     isOperating = true;
     operatingAction = 'remove_files';
     try {
-      await invoke<boolean>('gateway_caddy_remove_bundled_files');
+      await gatewayService.removeBundledFiles();
       await refreshDiscovery();
       emitGatewayChanged();
       notificationService.success(

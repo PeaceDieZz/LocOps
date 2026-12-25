@@ -35,7 +35,8 @@
     InstallerProgressEvent,
     InstallScope,
   } from '../types/installer';
-  import WizardStepper, { type StepperItem } from './WizardStepper.svelte';
+  import WizardStepper from './WizardStepper.svelte';
+  import type { StepperItem } from '../types/wizard';
 
   interface Props {
     context: InstallerContextSnapshot;

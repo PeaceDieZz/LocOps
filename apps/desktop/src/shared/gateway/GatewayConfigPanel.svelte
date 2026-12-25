@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { invoke } from '@tauri-apps/api/core';
   import {
     localizationStore,
     t,
@@ -24,6 +23,7 @@
   import { notificationService } from '../notifications/notificationService.svelte';
   import { routeService } from '../routes/routeService.svelte';
   import { firewallService } from '../firewall/firewallService.svelte';
+  import { gatewayConfigService } from './gatewayConfigService.svelte';
   import ConfigDiffModal from './ConfigDiffModal.svelte';
   import ConfigRollbackModal from './ConfigRollbackModal.svelte';
   import SavedConfigModal from './SavedConfigModal.svelte';
@@ -33,7 +33,6 @@
     formatSnapshotNote,
   } from './snapshotDisplay';
   import type {
-    ApplyOutcome,
     CaddyConfigImportPreview,
     CaddyConfigInspection,
     CaddyConfigSourceFormat,
@@ -43,7 +42,6 @@
     GatewayConfigSnapshotSummary,
     SavedConfigEntry,
     SavedConfigSummary,
-    SnapshotRollbackOutcome,
   } from '../../types/gateway';
 
   interface Props {
@@ -140,7 +138,7 @@
   async function loadSavedConfigs(): Promise<void> {
     isLoadingSaved = true;
     try {
-      savedConfigs = await invoke<SavedConfigSummary[]>('gateway_list_saved_configs');
+      savedConfigs = await gatewayConfigService.listSavedConfigs();
     } catch {
       // Non-fatal in non-Tauri environments
     } finally {
@@ -151,9 +149,7 @@
   async function loadSnapshots(): Promise<void> {
     isLoadingSnapshots = true;
     try {
-      snapshots = await invoke<GatewayConfigSnapshotSummary[]>('gateway_list_config_snapshots', {
-        limit: 50,
-      });
+      snapshots = await gatewayConfigService.listConfigSnapshots(50);
     } catch {
       // Non-fatal in non-Tauri or recovery states
     } finally {
@@ -192,9 +188,7 @@
 
   async function inspectSnapshot(snapshotId: string): Promise<void> {
     try {
-      const entry = await invoke<GatewayConfigSnapshotEntry>('gateway_get_config_snapshot', {
-        snapshotId,
-      });
+      const entry = await gatewayConfigService.getConfigSnapshot(snapshotId);
       viewedSnapshot = entry;
       editingNoteLabel = entry.label ?? '';
       viewingOriginalNote = entry.note ?? '';
@@ -222,10 +216,10 @@
     if (isCreatingCheckpoint) return;
     isCreatingCheckpoint = true;
     try {
-      await invoke<GatewayConfigSnapshotEntry>('gateway_create_config_checkpoint', {
-        label: checkpointLabel.trim() || null,
-        note: checkpointNote.trim() || null,
-      });
+      await gatewayConfigService.createConfigCheckpoint(
+        checkpointLabel.trim() || null,
+        checkpointNote.trim() || null
+      );
       notificationService.success(t('gateway.history.checkpointSuccess'));
       showCheckpointModal = false;
       checkpointLabel = '';
@@ -247,11 +241,11 @@
         trimmedNote === viewingInitialLocalizedNote.trim()
           ? viewingOriginalNote.trim() || null
           : trimmedNote || null;
-      const updated = await invoke<GatewayConfigSnapshotEntry>('gateway_update_snapshot_metadata', {
-        snapshotId: viewedSnapshot.id,
-        label: editingNoteLabel.trim() || null,
-        note: noteToSave,
-      });
+      const updated = await gatewayConfigService.updateSnapshotMetadata(
+        viewedSnapshot.id,
+        editingNoteLabel.trim() || null,
+        noteToSave
+      );
       viewedSnapshot = updated;
       viewingOriginalNote = updated.note ?? '';
       viewingInitialLocalizedNote = updated.note ? formatSnapshotNote(updated.note, t) : '';
@@ -268,10 +262,7 @@
   async function promptRollbackToSnapshot(snapshotId: string): Promise<void> {
     try {
       await routeService.loadRoutes();
-      rollbackTargetSnapshot = await invoke<GatewayConfigSnapshotEntry>(
-        'gateway_get_config_snapshot',
-        { snapshotId }
-      );
+      rollbackTargetSnapshot = await gatewayConfigService.getConfigSnapshot(snapshotId);
       showRollbackConfirmModal = true;
     } catch (err: unknown) {
       notificationService.error(t('gateway.configRollbackFailed'), formatAppError(err));
@@ -286,11 +277,11 @@
   ): Promise<void> {
     isRollingBack = true;
     try {
-      const outcome = await invoke<SnapshotRollbackOutcome>('gateway_rollback_to_snapshot', {
+      const outcome = await gatewayConfigService.rollbackToSnapshot(
         snapshotId,
-        createCheckpoint: isUndo ? false : createCheckpoint,
-        restoreFirewallRules: isUndo ? false : restoreFirewallRules,
-      });
+        isUndo ? false : createCheckpoint,
+        isUndo ? false : restoreFirewallRules
+      );
       showRollbackConfirmModal = false;
       rollbackTargetSnapshot = null;
 
@@ -321,7 +312,7 @@
 
   async function inspectSavedConfig(configId: string): Promise<void> {
     try {
-      viewedSavedConfig = await invoke<SavedConfigEntry>('gateway_get_saved_config', { configId });
+      viewedSavedConfig = await gatewayConfigService.getSavedConfig(configId);
       showSavedViewModal = true;
     } catch (err: unknown) {
       notificationService.error(t('gateway.configReadFailed'), formatAppError(err));
@@ -332,9 +323,7 @@
     if (isApplyingSavedId || isRollingBack) return;
     isApplyingSavedId = configId;
     try {
-      const outcome = await invoke<SnapshotRollbackOutcome>('gateway_apply_saved_config', {
-        configId,
-      });
+      const outcome = await gatewayConfigService.applySavedConfig(configId);
       undoBanner = outcome.previous_snapshot_id
         ? { previousSnapshotId: outcome.previous_snapshot_id }
         : null;
@@ -356,9 +345,7 @@
     if (!savedConfigToDelete || isDeletingSaved) return;
     isDeletingSaved = true;
     try {
-      await invoke<boolean>('gateway_delete_saved_config', {
-        configId: savedConfigToDelete.id,
-      });
+      await gatewayConfigService.deleteSavedConfig(savedConfigToDelete.id);
       notificationService.success(t('gateway.saved.deleteSuccess'), savedConfigToDelete.name);
       savedConfigToDelete = null;
       await loadSavedConfigs();
@@ -373,9 +360,7 @@
     if (!snapshotToDelete || isDeletingSnapshot) return;
     isDeletingSnapshot = true;
     try {
-      await invoke<boolean>('gateway_delete_config_snapshot', {
-        snapshotId: snapshotToDelete.id,
-      });
+      await gatewayConfigService.deleteConfigSnapshot(snapshotToDelete.id);
       notificationService.success(t('gateway.history.deleteSuccess'));
       snapshotToDelete = null;
       await loadSnapshots();
@@ -395,9 +380,7 @@
   async function inspectActiveConfig(): Promise<void> {
     isInspecting = true;
     try {
-      activeInspection = await invoke<CaddyConfigInspection>('gateway_caddy_inspect_config', {
-        rawCaddyfile: null,
-      });
+      activeInspection = await gatewayConfigService.inspectConfig(null);
       showInspectModal = true;
     } catch (err: unknown) {
       notificationService.error(t('gateway.configValidationFailed'), formatAppError(err));
@@ -428,11 +411,11 @@
 
     isConvertingImport = true;
     try {
-      const res = await invoke<ConfigConversionResult>('gateway_convert_config_format', {
-        content: importContent,
-        fromFormat: importFormat,
-        toFormat: targetFormat,
-      });
+      const res = await gatewayConfigService.convertConfigFormat(
+        importContent,
+        importFormat,
+        targetFormat
+      );
 
       if (res.has_lossy_blocks && importFormat === 'json' && targetFormat === 'caddyfile') {
         pendingImportLossy = res;
@@ -476,7 +459,7 @@
   async function loadFromActiveCaddy(): Promise<void> {
     try {
       const targetFormat = importFormat;
-      const inspection = await invoke<CaddyConfigInspection>('gateway_caddy_inspect_config');
+      const inspection = await gatewayConfigService.inspectConfig();
       if (inspection?.raw_content) {
         const sourceFormat: CaddyConfigSourceFormat =
           inspection.format === 'json' ? 'json' : 'caddyfile';
@@ -484,11 +467,11 @@
         let nextOfflineNotice: string | null = null;
 
         if (sourceFormat !== targetFormat) {
-          const converted = await invoke<ConfigConversionResult>('gateway_convert_config_format', {
-            content: loadedContent,
-            fromFormat: sourceFormat,
-            toFormat: targetFormat,
-          });
+          const converted = await gatewayConfigService.convertConfigFormat(
+            loadedContent,
+            sourceFormat,
+            targetFormat
+          );
           loadedContent = converted.converted_content;
           nextOfflineNotice = converted.used_offline_fallback
             ? t('gateway.saved.offlineFallbackNotice')
@@ -519,10 +502,7 @@
     if (!importContent.trim()) return;
     isPreviewing = true;
     try {
-      importPreview = await invoke<CaddyConfigImportPreview>('gateway_caddy_import_preview', {
-        content: importContent,
-        format: importFormat,
-      });
+      importPreview = await gatewayConfigService.previewImport(importContent, importFormat);
       if (!importPreview.validation.is_valid) {
         notificationService.warning(
           t('gateway.configValidationFailed'),
@@ -540,9 +520,7 @@
     if (!importPreview) return;
     isApplying = true;
     try {
-      const outcome = await invoke<ApplyOutcome>('gateway_caddy_apply_import', {
-        preview: importPreview,
-      });
+      const outcome = await gatewayConfigService.applyImport(importPreview);
       if (outcome.applied) {
         notificationService.success(t('gateway.configAppliedSuccess'), formatApplyOutcome(outcome));
         showImportModal = false;

@@ -36,3 +36,14 @@ export async function isMaximizedWindow(): Promise<boolean> {
   }
   return false;
 }
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauriEnvironment()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('open_external_url', { url });
+    return;
+  }
+  if (typeof window !== 'undefined') {
+    window.open(url, '_blank');
+  }
+}

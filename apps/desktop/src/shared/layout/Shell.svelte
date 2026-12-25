@@ -1,6 +1,6 @@
 ﻿<script lang="ts">
   import { onMount, type Component } from 'svelte';
-  import { invoke } from '@tauri-apps/api/core';
+  import { SvelteSet } from 'svelte/reactivity';
   import { Tooltip } from 'bits-ui';
   import TitleBar from './TitleBar.svelte';
   import Sidebar from './Sidebar.svelte';
@@ -10,6 +10,7 @@
   import { notificationService } from '../notifications/notificationService.svelte';
   import { windowState } from './windowState.svelte';
   import { isTauriEnvironment } from './window';
+  import { trayService } from './trayService.svelte';
   import { gatewayService } from '../gateway/gatewayService.svelte';
   import { routeService } from '../routes/routeService.svelte';
   import { firewallService } from '../firewall/firewallService.svelte';
@@ -27,7 +28,7 @@
   };
 
   let loadedViews = $state<Partial<Record<NavigationView, Component>>>({});
-  const inFlightViews = new Set<NavigationView>();
+  const inFlightViews = new SvelteSet<NavigationView>();
 
   async function ensureViewLoaded(view: NavigationView): Promise<void> {
     if (view === 'projects' || loadedViews[view] || inFlightViews.has(view)) return;
@@ -88,10 +89,7 @@
     if (tooltip === lastSyncedTrayTooltip) return;
     lastSyncedTrayTooltip = tooltip;
 
-    void invoke('tray_update_status', {
-      tooltip,
-      statusLabel: tooltip,
-    }).catch((err) => {
+    void trayService.updateStatus(tooltip, tooltip).catch((err) => {
       console.warn('Failed to update tray status tooltip:', err);
     });
   });

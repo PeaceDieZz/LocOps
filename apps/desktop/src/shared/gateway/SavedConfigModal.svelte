@@ -1,10 +1,9 @@
 <script lang="ts">
-  import { invoke } from '@tauri-apps/api/core';
   import { t, formatAppError } from '../i18n/localizationService.svelte';
   import { Button, CodeEditor, CodeHighlight, Icon, Input, Modal, cn } from '../ui';
   import { notificationService } from '../notifications/notificationService.svelte';
+  import { gatewayConfigService } from './gatewayConfigService.svelte';
   import type {
-    CaddyConfigInspection,
     CaddyConfigSourceFormat,
     ConfigConversionResult,
     SavedConfigEntry,
@@ -56,11 +55,7 @@
     isConverting = true;
     pendingLossyConversion = null;
     try {
-      const res = await invoke<ConfigConversionResult>('gateway_convert_config_format', {
-        content: rawContent,
-        fromFormat: format,
-        toFormat: targetFormat,
-      });
+      const res = await gatewayConfigService.convertConfigFormat(rawContent, format, targetFormat);
 
       if (res.has_lossy_blocks && format === 'json' && targetFormat === 'caddyfile') {
         pendingLossyConversion = res;
@@ -101,7 +96,7 @@
     isLoadingFromCaddy = true;
     try {
       const targetFormat = format;
-      const inspection = await invoke<CaddyConfigInspection>('gateway_caddy_inspect_config');
+      const inspection = await gatewayConfigService.inspectConfig();
       if (inspection?.raw_content) {
         const sourceFormat: CaddyConfigSourceFormat =
           inspection.format === 'json' ? 'json' : 'caddyfile';
@@ -109,11 +104,11 @@
         let nextOfflineNotice: string | null = null;
 
         if (sourceFormat !== targetFormat) {
-          const converted = await invoke<ConfigConversionResult>('gateway_convert_config_format', {
-            content: loadedContent,
-            fromFormat: sourceFormat,
-            toFormat: targetFormat,
-          });
+          const converted = await gatewayConfigService.convertConfigFormat(
+            loadedContent,
+            sourceFormat,
+            targetFormat
+          );
           loadedContent = converted.converted_content;
           nextOfflineNotice = converted.used_offline_fallback
             ? t('gateway.saved.offlineFallbackNotice')
@@ -147,7 +142,7 @@
 
     isSaving = true;
     try {
-      const saved = await invoke<SavedConfigEntry>('gateway_save_config', {
+      const saved = await gatewayConfigService.saveConfig({
         name: name.trim(),
         description: description.trim() || null,
         sourceKind: mode,

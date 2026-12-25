@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { invoke } from '@tauri-apps/api/core';
   import { localizationStore, t, formatPackDiagnostic } from '../i18n/localizationService.svelte';
   import LocaleFlag from '../i18n/LocaleFlag.svelte';
   import { notificationService } from '../notifications/notificationService.svelte';
@@ -20,7 +19,7 @@
 
   async function handleOpenLocalesFolder(): Promise<void> {
     try {
-      await invoke('locale_open_folder');
+      await localizationStore.openLocalesFolder();
     } catch (e) {
       console.error('Failed to open locales folder:', e);
     }

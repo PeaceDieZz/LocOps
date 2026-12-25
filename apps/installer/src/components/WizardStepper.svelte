@@ -1,10 +1,6 @@
 <script lang="ts">
   import { Check } from '@lucide/svelte';
-
-  export interface StepperItem {
-    id: string;
-    label: string;
-  }
+  import type { StepperItem } from '../types/wizard';
 
   interface Props {
     steps: StepperItem[];

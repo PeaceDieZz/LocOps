@@ -1,5 +1,4 @@
 ﻿<script lang="ts">
-  import { invoke } from '@tauri-apps/api/core';
   import { t, formatAppError } from '../i18n/localizationService.svelte';
   import { Button, Icon, Modal, RadioGroup, Select, cn } from '../ui';
   import { notificationService } from '../notifications/notificationService.svelte';
@@ -10,6 +9,7 @@
     toLegacyFirewallProfile,
     toggleFirewallProfile,
   } from './firewallService.svelte';
+  import { routeService } from '../routes/routeService.svelte';
   import type {
     CreateFirewallRulePayload,
     FirewallAction,
@@ -108,7 +108,7 @@
 
   async function loadRoutes(): Promise<void> {
     try {
-      routes = await invoke<Route[]>('routes_list');
+      routes = await routeService.listRoutes();
     } catch {
       routes = [];
     }

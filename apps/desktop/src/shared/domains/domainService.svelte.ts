@@ -1,3 +1,4 @@
+import { SvelteSet } from 'svelte/reactivity';
 import { invoke } from '@tauri-apps/api/core';
 import { formatAppError } from '../i18n/localizationService.svelte';
 import type {
@@ -165,7 +166,7 @@ class DomainService {
     const concurrency = Math.max(1, options.concurrency ?? DEFAULT_DNS_CONCURRENCY);
     const nowMs = Date.now();
 
-    const seen = new Set<string>();
+    const seen = new SvelteSet<string>();
     const queue: RouteDiagnosticTarget[] = [];
     for (const route of routes) {
       if (route.status !== 'Active') continue;

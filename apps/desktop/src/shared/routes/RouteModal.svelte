@@ -1,12 +1,12 @@
 ﻿<script lang="ts">
   import { untrack } from 'svelte';
-  import { invoke } from '@tauri-apps/api/core';
   import { t, formatAppError, formatProbeMessage } from '../i18n/localizationService.svelte';
   import { Button, Checkbox, Icon, Modal, Select, Switch, Tooltip, cn } from '../ui';
   import { notificationService } from '../notifications/notificationService.svelte';
   import { isLocalDomain, routeService, serializeTlsMode } from './routeService.svelte';
   import { certificateService } from '../certificates/certificateService.svelte';
   import { firewallService } from '../firewall/firewallService.svelte';
+  import { projectService } from '../projects/projectService.svelte';
   import type { CertificateMetadata } from '../../types/certificate';
   import type { HeaderRule, Route, RouteDraft, TlsMode } from '../../types/route';
   import type { Project } from '../../types/domain';
@@ -207,7 +207,7 @@
 
   async function loadProjects(preferredProjectName: string | null = null): Promise<void> {
     try {
-      projects = await invoke<Project[]>('storage_list_projects');
+      projects = await projectService.listProjects();
       if (preferredProjectName) {
         const needle = preferredProjectName.trim().toLowerCase();
         const matched = projects.find((p) => p.name.trim().toLowerCase() === needle);
@@ -228,7 +228,7 @@
     if (selectedProjectId) return selectedProjectId;
     if (projects[0]) return projects[0].id;
 
-    const created = await invoke<Project>('storage_create_project', {
+    const created = await projectService.createProject({
       name: 'Default Workspace',
       rootPath: null,
     });

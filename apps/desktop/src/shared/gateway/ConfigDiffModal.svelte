@@ -1,9 +1,9 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { invoke } from '@tauri-apps/api/core';
   import { localizationStore, formatAppError, t } from '../i18n/localizationService.svelte';
   import { isTauriEnvironment } from '../layout/window';
   import { Button, Icon, Modal, Select, Skeleton, Tooltip } from '../ui';
+  import { gatewayConfigService } from './gatewayConfigService.svelte';
   import ConfigDiffViewer from './ConfigDiffViewer.svelte';
   import type { ConfigDiffReport, GatewayConfigSnapshotSummary } from '../../types/gateway';
   import type { SelectOption } from '../../types/tokens';
@@ -73,10 +73,10 @@
     isLoading = true;
     errorMessage = null;
     try {
-      const report = await invoke<ConfigDiffReport>('gateway_diff_config_snapshots', {
-        baseSnapshotId: baseVal === LIVE_SENTINEL ? null : baseVal,
-        targetSnapshotId: targetVal === LIVE_SENTINEL ? null : targetVal,
-      });
+      const report = await gatewayConfigService.diffConfigSnapshots(
+        baseVal === LIVE_SENTINEL ? null : baseVal,
+        targetVal === LIVE_SENTINEL ? null : targetVal
+      );
       if (reqId === diffSeq) {
         diffReport = report;
       }

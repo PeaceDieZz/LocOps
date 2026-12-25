@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { invoke } from '@tauri-apps/api/core';
   import { emit, listen } from '@tauri-apps/api/event';
   import { localizationStore, t, formatAppError } from '../shared/i18n/localizationService.svelte';
   import { themeStore } from '../shared/theme';
@@ -10,9 +9,9 @@
   import { classifyGatewayServiceErrorKey } from '../shared/gateway/gatewayErrors';
   import { routeService } from '../shared/routes/routeService.svelte';
   import { isTauriEnvironment } from '../shared/layout/window';
+  import { trayService } from '../shared/layout/trayService.svelte';
   import { Badge, Button, Icon, Switch, densityStore } from '../shared/ui';
   import locopsLogo from '../assets/locops-logo.png';
-  import type { CaddyLifecycleOutcome } from '../types/gateway';
   import type { NavigationView } from '../types/navigation';
   import type { AppSettings } from '../types/settings';
   import type { DensityMode, IconName } from '../types/tokens';
@@ -34,7 +33,7 @@
     const measured = Math.ceil(popupRootEl.getBoundingClientRect().height);
     if (measured > 0 && Math.abs(measured - lastReportedHeight) >= 1) {
       lastReportedHeight = measured;
-      void invoke('tray_resize_menu', { height: measured });
+      void trayService.resizeMenu(measured);
     }
   }
 
@@ -66,8 +65,8 @@
     if (!isTauriEnvironment()) return;
     try {
       const [visible, minToTray] = await Promise.all([
-        invoke<boolean>('tray_get_main_visible'),
-        invoke<boolean>('tray_get_minimize_to_tray'),
+        trayService.getMainVisible(),
+        trayService.getMinimizeToTray(),
       ]);
       mainVisible = visible;
       minimizeToTray = minToTray;
@@ -85,11 +84,11 @@
       const customBinary = settingsService.settings.caddyBinaryPath;
       const cleanPath = customBinary && customBinary.trim() !== '' ? customBinary.trim() : null;
 
-      const outcome = await invoke<CaddyLifecycleOutcome>(`gateway_caddy_${action}`, {
-        serviceName: discovery?.service_name ?? null,
-        customBinaryPath: cleanPath,
-      });
-      gatewayService.setDiscovery(outcome.discovery);
+      const outcome = await gatewayService.controlService(
+        action,
+        discovery?.service_name ?? null,
+        cleanPath
+      );
       await emit('locops://gateway-changed');
       if (!outcome.success) {
         actionError = formatServiceError(outcome.message);
@@ -129,7 +128,7 @@
   async function handleToggleMain(): Promise<void> {
     if (!isTauriEnvironment()) return;
     try {
-      mainVisible = await invoke<boolean>('tray_toggle_main_window');
+      mainVisible = await trayService.toggleMainWindow();
     } catch (err) {
       console.warn('Failed to toggle main window:', err);
     }
@@ -138,7 +137,7 @@
   async function handleNavigate(view: NavigationView): Promise<void> {
     if (!isTauriEnvironment()) return;
     try {
-      await invoke('tray_show_main_and_navigate', { view });
+      await trayService.showMainAndNavigate(view);
     } catch (err) {
       console.warn('Failed to navigate from tray popup:', err);
     }
@@ -149,7 +148,7 @@
     if (!isTauriEnvironment()) return;
     try {
       await Promise.all([
-        invoke('tray_set_minimize_to_tray', { enabled }),
+        trayService.setMinimizeToTray(enabled),
         settingsService.patchSettings({ minimizeToTray: enabled }),
       ]);
       notificationService.hydrateFromAppSettings(settingsService.settings, false);
@@ -160,13 +159,13 @@
 
   async function handleQuit(): Promise<void> {
     if (!isTauriEnvironment()) return;
-    await invoke('tray_quit_app');
+    await trayService.quitApp();
   }
 
   function handleKeyDown(event: KeyboardEvent): void {
     if (event.key === 'Escape' && isTauriEnvironment()) {
       event.preventDefault();
-      void invoke('tray_hide_menu');
+      void trayService.hideMenu();
     }
   }
 

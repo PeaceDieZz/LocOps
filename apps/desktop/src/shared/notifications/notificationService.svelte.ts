@@ -53,7 +53,7 @@ class NotificationService {
       notify_project_events: appSettings.notifications.projectEvents ?? true,
     };
 
-    if (typeof window !== 'undefined') {
+    if (!isTauriEnvironment() && typeof window !== 'undefined') {
       try {
         localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(this.settings));
       } catch {
@@ -82,7 +82,7 @@ class NotificationService {
   }
 
   private async performInit(): Promise<void> {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || isTauriEnvironment()) return;
 
     try {
       const stored = localStorage.getItem(SETTINGS_STORAGE_KEY);
@@ -98,7 +98,7 @@ class NotificationService {
   syncMinimizeToTrayFromEvent(enabled: boolean): void {
     if (this.settings.minimize_to_tray === enabled) return;
     this.settings = { ...this.settings, minimize_to_tray: enabled };
-    if (typeof window !== 'undefined') {
+    if (!isTauriEnvironment() && typeof window !== 'undefined') {
       try {
         localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(this.settings));
       } catch {
@@ -111,7 +111,7 @@ class NotificationService {
   async updateSettings(partial: Partial<NotificationSettings>): Promise<void> {
     this.settings = { ...this.settings, ...partial };
 
-    if (typeof window !== 'undefined') {
+    if (!isTauriEnvironment() && typeof window !== 'undefined') {
       try {
         localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(this.settings));
       } catch (err) {

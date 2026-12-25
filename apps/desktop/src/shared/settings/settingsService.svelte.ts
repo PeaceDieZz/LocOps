@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { formatAppError } from '../i18n/localizationService.svelte';
 import { DEFAULT_THEME_ID } from '../theme/themeService.svelte';
+import type { AppPathsInfo, LogInfo, StorageInfo } from '../../types/domain';
+import type { PlatformCapabilities } from '../../types/platform';
 import type {
   AppSettings,
   PartialLegacySettings,
@@ -95,21 +97,6 @@ export function readLegacyLocalStorageSettings(): PartialLegacySettings {
   return legacy;
 }
 
-function syncLegacyLocalStorageMirror(settings: AppSettings): void {
-  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
-    return;
-  }
-  try {
-    if (settings.caddyBinaryPath && settings.caddyBinaryPath.trim() !== '') {
-      window.localStorage.setItem(LEGACY_KEYS.caddyBinary, settings.caddyBinaryPath.trim());
-    } else {
-      window.localStorage.removeItem(LEGACY_KEYS.caddyBinary);
-    }
-  } catch {
-    // Ignore storage errors
-  }
-}
-
 class SettingsService {
   settings = $state<AppSettings>({ ...DEFAULT_APP_SETTINGS });
   storageHealth = $state<StorageHealthInfo | null>(null);
@@ -124,7 +111,6 @@ class SettingsService {
       const legacy = readLegacyLocalStorageSettings();
       const loaded = await invoke<AppSettings>('settings_import_legacy', { legacy });
       this.settings = loaded;
-      syncLegacyLocalStorageMirror(loaded);
       return loaded;
     } catch {
       return this.settings;
@@ -137,24 +123,20 @@ class SettingsService {
     }
     const loaded = await invoke<AppSettings>('settings_get');
     this.settings = loaded;
-    syncLegacyLocalStorageMirror(loaded);
     return loaded;
   }
 
   applyExternalUpdate(updated: AppSettings): void {
     this.settings = updated;
-    syncLegacyLocalStorageMirror(updated);
   }
 
   async updateSettings(next: AppSettings, forceTauriCall = false): Promise<AppSettings> {
     if (!forceTauriCall && !hasTauriRuntime()) {
       this.settings = next;
-      syncLegacyLocalStorageMirror(next);
       return this.settings;
     }
     const saved = await invoke<AppSettings>('settings_update', { settings: next });
     this.settings = saved;
-    syncLegacyLocalStorageMirror(saved);
     if (hasTauriRuntime()) {
       void import('@tauri-apps/api/event')
         .then(({ emit }) => emit('locops://settings-updated', saved))
@@ -224,6 +206,30 @@ class SettingsService {
     } finally {
       this.isRecovering = false;
     }
+  }
+
+  async getAppVersion(): Promise<string> {
+    return invoke<string>('get_app_version');
+  }
+
+  async getAppPaths(): Promise<AppPathsInfo> {
+    return invoke<AppPathsInfo>('app_get_paths');
+  }
+
+  async getPlatformCapabilities(): Promise<PlatformCapabilities> {
+    return invoke<PlatformCapabilities>('platform_get_capabilities');
+  }
+
+  async getStorageStats(): Promise<StorageInfo> {
+    return invoke<StorageInfo>('storage_get_stats');
+  }
+
+  async getLoggingInfo(): Promise<LogInfo> {
+    return invoke<LogInfo>('logging_get_info');
+  }
+
+  async getRecentLogs(limit = 100): Promise<string[]> {
+    return invoke<string[]>('logging_get_recent_logs', { limit });
   }
 }
 

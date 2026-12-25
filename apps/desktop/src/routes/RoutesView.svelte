@@ -1,6 +1,5 @@
 ﻿<script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte';
-  import { invoke } from '@tauri-apps/api/core';
   import {
     t,
     formatAppError,
@@ -25,7 +24,7 @@
   import { isLocalDomain, routeService } from '../shared/routes/routeService.svelte';
   import { certificateService } from '../shared/certificates/certificateService.svelte';
   import { navigationStore } from '../shared/layout/navigation.svelte';
-  import { isTauriEnvironment } from '../shared/layout/window';
+  import { isTauriEnvironment, openExternalUrl } from '../shared/layout/window';
   import DnsDiagnosticModal from '../shared/domains/DnsDiagnosticModal.svelte';
   import RouteModal from '../shared/routes/RouteModal.svelte';
   import RoutePreviewModal from '../shared/routes/RoutePreviewModal.svelte';
@@ -187,7 +186,7 @@
     const protocol = route.tls_mode === 'Disabled' ? 'http' : 'https';
     const url = `${protocol}://${route.domain}`;
     try {
-      await invoke('open_external_url', { url });
+      await openExternalUrl(url);
     } catch {
       if (typeof window !== 'undefined') {
         window.open(url, '_blank');

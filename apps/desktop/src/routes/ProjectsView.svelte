@@ -1,6 +1,5 @@
 ﻿<script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { invoke } from '@tauri-apps/api/core';
   import { t, formatAppError } from '../shared/i18n/localizationService.svelte';
   import {
     Badge,
@@ -17,6 +16,7 @@
     cn,
   } from '../shared/ui';
   import { notificationService } from '../shared/notifications/notificationService.svelte';
+  import { projectService } from '../shared/projects/projectService.svelte';
   import { routeService } from '../shared/routes/routeService.svelte';
   import { navigationStore } from '../shared/layout/navigation.svelte';
   import {
@@ -127,9 +127,7 @@
     projects = nextOrder;
     isReordering = true;
     try {
-      const saved = await invoke<Project[]>('storage_reorder_projects', {
-        orderedIds: nextOrder.map((p) => p.id),
-      });
+      const saved = await projectService.reorderProjects(nextOrder.map((p) => p.id));
       projects = saved;
       notificationService.success(t('projects.toast.reordered'));
     } catch (err) {
@@ -255,9 +253,9 @@
     if (pickingFolder) return;
     pickingFolder = true;
     try {
-      const selected = await invoke<string | null>('storage_pick_project_folder', {
-        initialPath: newProjectRootPath.trim() || null,
-      });
+      const selected = await projectService.pickProjectFolder(
+        newProjectRootPath.trim() || null
+      );
       if (selected) {
         newProjectRootPath = selected;
       }
@@ -321,7 +319,7 @@
   async function loadProjects(): Promise<void> {
     isLoadingProjects = true;
     try {
-      const result = await invoke<Project[]>('storage_list_projects');
+      const result = await projectService.listProjects();
       projects = result;
       errorMessage = null;
     } catch (err) {
@@ -344,7 +342,7 @@
     try {
       isSubmitting = true;
       if (editingProject) {
-        await invoke('storage_update_project', {
+        await projectService.updateProject({
           id: editingProject.id,
           name: trimmed,
           rootPath: normalizedPath,
@@ -352,7 +350,7 @@
           iconColor: normalizedColor,
         });
       } else {
-        await invoke('storage_create_project', {
+        await projectService.createProject({
           name: trimmed,
           rootPath: normalizedPath,
           icon: newProjectIcon,
@@ -395,7 +393,7 @@
     projectToDelete = null;
 
     try {
-      await invoke('storage_delete_project', { id: project.id });
+      await projectService.deleteProject(project.id);
       await Promise.all([loadProjects(), routeService.loadRoutes()]);
       notificationService.info(
         t('projects.deleted'),
