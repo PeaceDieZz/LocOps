@@ -4,6 +4,19 @@
 
 All user-facing changes starting from the initial public release are documented here.
 
+## [0.8.6]
+
+### Security & Reliability
+- **Hardened privileged operations & secret handling:** stricter validation inside the Windows privileged helper, safer secret isolation during backup/restore, and hardened firewall rule handling.
+- **Fixed Portable first-launch crash on Windows:** resolved a memory corruption issue when registering the desktop notification Start Menu shortcut on initial launch.
+
+### Improvements & Fixes
+- **Accurate TLS certificate discovery & validity:** live Caddy leaf certificates are now discovered reliably in both Windows Service and Portable modes, and short-lived 12-hour local certificates display remaining hours cleanly (e.g. `11h` or `< 1h`) instead of showing "Expired".
+- **Faster startup & lower memory usage:** secondary screens load on demand and large Caddy log files are tailed efficiently without loading entire files into memory.
+- **Smooth system tray popup opening:** pre-warming the tray menu and waiting for local fonts eliminates the first-open text jump.
+- **Localized backup import preview:** merge conflicts and warning severity badges now respect the active UI language.
+- **Cleaner Appearance settings toolbar:** removed the redundant theme reset button so controls stay neatly aligned.
+
 ## [0.8.5]
 
 ### Improvements & Fixes
