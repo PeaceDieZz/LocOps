@@ -1392,6 +1392,18 @@ export const enUS: Record<string, string> = {
   'settings.backup.unlockPlaceholder': 'Enter passphrase to unlock secrets (optional)',
   'settings.backup.unlockAction': 'Unlock Secrets',
   'settings.backup.conflictsTitle': 'Merge conflicts ({count})',
+  'settings.backup.severity.info': 'Info',
+  'settings.backup.severity.warning': 'Warning',
+  'settings.backup.severity.blocking': 'Blocking',
+  'settings.backup.conflictEntity.project': 'Project',
+  'settings.backup.conflictEntity.route': 'Route',
+  'settings.backup.conflictEntity.certificate': 'Certificate',
+  'settings.backup.conflict.projectUpdate': 'Project already exists locally and will be updated.',
+  'settings.backup.conflict.routeOverwrite':
+    'Route exists locally and will be updated to point to {target}.',
+  'settings.backup.conflict.routeOverwriteGeneric': 'Route exists locally and will be updated.',
+  'settings.backup.conflict.certificateUpdate':
+    'Certificate already exists locally and will be updated.',
   'settings.backup.restoreModeTitle': 'Restore Mode',
   'settings.backup.modeMerge': 'Merge',
   'settings.backup.modeMergeDesc':

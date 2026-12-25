@@ -1407,6 +1407,19 @@ export const ruRU: Record<string, string> = {
   'settings.backup.unlockPlaceholder': 'Введите пароль для расшифровки секретов (опционально)',
   'settings.backup.unlockAction': 'Расшифровать',
   'settings.backup.conflictsTitle': 'Конфликты слияния ({count})',
+  'settings.backup.severity.info': 'Инфо',
+  'settings.backup.severity.warning': 'Внимание',
+  'settings.backup.severity.blocking': 'Блокирует',
+  'settings.backup.conflictEntity.project': 'Проект',
+  'settings.backup.conflictEntity.route': 'Маршрут',
+  'settings.backup.conflictEntity.certificate': 'Сертификат',
+  'settings.backup.conflict.projectUpdate': 'Проект уже существует локально и будет обновлён.',
+  'settings.backup.conflict.routeOverwrite':
+    'Маршрут уже существует локально и будет перенаправлен на {target}.',
+  'settings.backup.conflict.routeOverwriteGeneric':
+    'Маршрут уже существует локально и будет обновлён.',
+  'settings.backup.conflict.certificateUpdate':
+    'Сертификат уже существует локально и будет обновлён.',
   'settings.backup.restoreModeTitle': 'Режим восстановления',
   'settings.backup.modeMerge': 'Объединить (Merge)',
   'settings.backup.modeMergeDesc':

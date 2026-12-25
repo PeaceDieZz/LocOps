@@ -302,6 +302,8 @@ pub struct BackupConflictItem {
     pub identifier: String,
     pub resolution: String,
     pub details: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
 }
 
 /// Single setting value change for import preview.
@@ -1423,6 +1425,7 @@ pub fn build_backup_import_preview(input: BackupPreviewInput<'_>) -> BackupImpor
                         identifier: p.name.clone(),
                         resolution: "update_existing".to_string(),
                         details: format!("Project ID {} already exists and will be updated.", p.id),
+                        target: Some(p.id.to_string()),
                     });
                 }
             }
@@ -1434,6 +1437,7 @@ pub fn build_backup_import_preview(input: BackupPreviewInput<'_>) -> BackupImpor
                 .collect();
             for r in &imported_routes {
                 if existing_route_domains.contains(r.domain.as_str()) {
+                    let target_addr = r.target.address();
                     conflicts.push(BackupConflictItem {
                         entity_kind: "route".to_string(),
                         identifier: r.domain.as_str().to_string(),
@@ -1441,8 +1445,9 @@ pub fn build_backup_import_preview(input: BackupPreviewInput<'_>) -> BackupImpor
                         details: format!(
                             "Route for domain '{}' exists locally and will be updated to point to {}.",
                             r.domain.as_str(),
-                            r.target.address()
+                            target_addr
                         ),
+                        target: Some(target_addr),
                     });
                 }
             }
@@ -1550,6 +1555,7 @@ pub fn build_backup_import_preview(input: BackupPreviewInput<'_>) -> BackupImpor
                         "Certificate '{}' ({}) already exists locally.",
                         cert.subject_cn, cert.fingerprint_sha256
                     ),
+                    target: Some(cert.fingerprint_sha256.clone()),
                 });
             }
             let will_have_key = cert.has_encrypted_private_key

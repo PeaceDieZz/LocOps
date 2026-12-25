@@ -16,6 +16,7 @@
   import type { RadioOption } from '../../types/tokens';
   import type {
     BackupCompatibilityWarning,
+    BackupConflictItem,
     BackupImportPreview,
     BackupImportSessionStart,
     BackupRestoreMode,
@@ -92,6 +93,33 @@
     const key = `settings.backup.warning.${w.code}`;
     const translated = t(key);
     return translated === key ? w.message : `${translated}${w.subject ? ` (${w.subject})` : ''}`;
+  }
+
+  function localizedSeverity(severity: string): string {
+    const key = `settings.backup.severity.${severity}`;
+    const translated = t(key);
+    return translated === key ? severity : translated;
+  }
+
+  function localizedConflictEntity(entityKind: string): string {
+    const key = `settings.backup.conflictEntity.${entityKind}`;
+    const translated = t(key);
+    return translated === key ? entityKind : translated;
+  }
+
+  function localizedConflictDetails(conflict: BackupConflictItem): string {
+    if (conflict.entity_kind === 'project' && conflict.resolution === 'update_existing') {
+      return t('settings.backup.conflict.projectUpdate');
+    }
+    if (conflict.entity_kind === 'route' && conflict.resolution === 'overwrite_matching_domain') {
+      return conflict.target
+        ? t('settings.backup.conflict.routeOverwrite', { target: conflict.target })
+        : t('settings.backup.conflict.routeOverwriteGeneric');
+    }
+    if (conflict.entity_kind === 'certificate' && conflict.resolution === 'update_existing') {
+      return t('settings.backup.conflict.certificateUpdate');
+    }
+    return conflict.details;
   }
 
   async function refreshPreview(nextPassphrase: string | null = appliedPassphrase): Promise<void> {
@@ -297,7 +325,7 @@
           >
             <span class="text-secondary-fg">{localizedWarningMessage(warning)}</span>
             <Badge variant={badgeForSeverity(warning.severity)} size="sm">
-              {warning.severity}
+              {localizedSeverity(warning.severity)}
             </Badge>
           </div>
         {/each}
@@ -312,7 +340,10 @@
             <ul class="m-0 flex list-disc flex-col gap-0.5 pl-4 text-secondary-fg">
               {#each preview.conflicts.slice(0, 6) as c (c.entity_kind + c.identifier)}
                 <li>
-                  <span class="font-mono">{c.entity_kind}: {c.identifier}</span> — {c.details}
+                  <span class="font-mono">
+                    {localizedConflictEntity(c.entity_kind)}: {c.identifier}
+                  </span>
+                  — {localizedConflictDetails(c)}
                 </li>
               {/each}
             </ul>

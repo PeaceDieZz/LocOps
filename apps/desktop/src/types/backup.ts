@@ -66,6 +66,7 @@ export interface BackupConflictItem {
   identifier: string;
   resolution: string;
   details: string;
+  target?: string;
 }
 
 export interface BackupSettingsDiffItem {
