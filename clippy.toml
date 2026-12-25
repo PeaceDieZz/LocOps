@@ -1,0 +1,6 @@
+# LocOps Workspace Clippy Security Configuration
+# Allow ergonomic panic helpers inside unit/integration tests while denying them
+# in security-critical production crates configured with `[lints.clippy]`.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true

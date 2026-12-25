@@ -102,6 +102,8 @@ fi
 if [ "$SKIP_RUST" = false ]; then
     run_step "Cargo Workspace Unit Tests" cargo test --workspace
 
+    run_step "Security Static Checks (Clippy Helper / Sinks)" bash "$(dirname "$0")/security-check.sh" --skip-audit
+
     echo -e "\n${CYAN}>>> [Post-Gate Maintenance] Pruning stale Cargo cache hashes...${NC}"
     if ! bash "$(dirname "$0")/prune-cargo-target.sh"; then
         echo "[WARN] Post-gate Cargo cache prune skipped due to non-zero exit." >&2

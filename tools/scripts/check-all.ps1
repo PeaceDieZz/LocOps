@@ -129,6 +129,10 @@ if (-not $SkipRust) {
         cargo test --workspace
     }
 
+    Run-GateStep "Security Static Checks (Clippy Helper / Sinks / PE IAT)" {
+        & "$PSScriptRoot\security-check.ps1" -SkipAudit
+    }
+
     Write-Step "Post-Gate Maintenance : Pruning stale Cargo cache hashes"
     try {
         & "$PSScriptRoot\prune-cargo-target.ps1"
