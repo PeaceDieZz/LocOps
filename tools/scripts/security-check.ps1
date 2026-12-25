@@ -79,8 +79,8 @@ try {
         Write-Host "[PASS] Zero shell invocations in $($rsFiles.Count) production Rust files" -ForegroundColor Green
     }
 
-    # Ratchet: currently 3 tracked legacy calls pending Wave-1 Win32 SetNamedSecurityInfoW migration
-    $icaclsBaseline = 3
+    # Ratchet: zero bare icacls.exe calls permitted in production Rust code
+    $icaclsBaseline = 0
     if ($icaclsHits.Count -gt $icaclsBaseline) {
         Write-Host "[FAIL] Bare Command::new(`"icacls.exe`") count ($($icaclsHits.Count)) exceeded tracked baseline ($icaclsBaseline):" -ForegroundColor Red
         $icaclsHits | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }

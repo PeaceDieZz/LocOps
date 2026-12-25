@@ -62,7 +62,7 @@ else
     echo "[PASS] Zero shell invocations in production Rust code"
 fi
 
-ICACLS_BASELINE=3
+ICACLS_BASELINE=0
 if [ "${ICACLS_COUNT}" -gt "${ICACLS_BASELINE}" ]; then
     echo "[FAIL] Bare Command::new(\"icacls.exe\") count (${ICACLS_COUNT}) exceeded tracked baseline (${ICACLS_BASELINE})" >&2
     FAILED=1

@@ -1,8 +1,7 @@
 //! Domain registry and DNS diagnostics Tauri IPC commands (LOC-0040).
 
-use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use locops_core::application::dns_service::{DnsDiagnosticService, DomainRegistryService};
 use locops_core::domain::app_error::AppError;
@@ -12,39 +11,18 @@ use locops_core::domain::dns::{
 use locops_core::domain::models::DomainName;
 use locops_core::ports::{DomainRepositoryPort, HostsFilePort, RouteRepositoryPort};
 use locops_platform::dns::{NativeDnsResolver, NativeHostsFileReader};
+use locops_platform::probe_upstream_target;
 use locops_storage::SqliteStorage;
 
-const TCP_PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
+const DOMAIN_TCP_PROBE_TIMEOUT_MS: u64 = 1200;
 
 fn probe_tcp_socket(host: &str, port: u16) -> (bool, Option<u64>, Option<String>) {
-    let addr_spec = format!("{host}:{port}");
-    let addrs: Vec<SocketAddr> = match addr_spec.to_socket_addrs() {
-        Ok(iter) => iter.collect(),
-        Err(e) => return (false, None, Some(e.to_string())),
-    };
-    let Some(first_addr) = addrs.first().copied() else {
-        return (
-            false,
-            None,
-            Some(format!("No socket addresses resolved for {addr_spec}")),
-        );
-    };
-
-    let start = Instant::now();
-    let mut last_err: Option<String> = None;
-    for addr in addrs.into_iter().take(2) {
-        match TcpStream::connect_timeout(&addr, TCP_PROBE_TIMEOUT) {
-            Ok(_) => {
-                let elapsed = start.elapsed().as_millis().max(1) as u64;
-                return (true, Some(elapsed), None);
-            }
-            Err(e) => {
-                last_err = Some(e.to_string());
-            }
-        }
+    let result = probe_upstream_target(host, port, DOMAIN_TCP_PROBE_TIMEOUT_MS);
+    if result.is_reachable {
+        (true, result.latency_ms, None)
+    } else {
+        (false, result.latency_ms, Some(result.message))
     }
-    let _ = first_addr;
-    (false, None, last_err)
 }
 
 /// Pure handler for listing all registered domains.
@@ -338,5 +316,40 @@ mod tests {
 
         let list_empty = handle_domain_registry_list(&storage).expect("list");
         assert!(list_empty.is_empty());
+    }
+
+    #[test]
+    fn test_domain_diagnose_blocks_ssrf_targets() {
+        let storage = SqliteStorage::open_in_memory().expect("open storage");
+        let dir = tempdir().unwrap();
+        let hosts_path = dir.path().join("hosts");
+        std::fs::write(&hosts_path, "127.0.0.1 app.localhost\n").unwrap();
+        let hosts_reader = NativeHostsFileReader::with_path(hosts_path);
+        let resolver = NativeDnsResolver::new();
+
+        for blocked in ["169.254.169.254", "8.8.8.8", "metadata.example.com"] {
+            let report = handle_domain_diagnose(
+                &resolver,
+                &hosts_reader,
+                &storage,
+                "app.localhost",
+                None,
+                Some(blocked),
+                Some(80),
+            )
+            .expect("diagnose returns report without probing blocked target");
+            let ep = report.endpoint_probe.expect("endpoint probe present");
+            assert!(
+                !ep.target_reachable,
+                "blocked target {blocked} must not be reachable"
+            );
+            assert!(
+                ep.target_error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("Refusing to")),
+                "expected SSRF refusal for {blocked}, got {:?}",
+                ep.target_error
+            );
+        }
     }
 }
