@@ -706,14 +706,27 @@ pub fn run() {
             app.manage(tray_state);
             let _ = tray::build_tray(app)?;
 
-            let managed_storage = storage_state::ManagedStorage::from_open_result(
-                SqliteStorage::open(paths.database_path(), paths.backups_dir()),
-                paths.database_path(),
-            );
-
             let secret_store: std::sync::Arc<dyn locops_core::ports::SecretStorePort> =
                 locops_secrets::create_default_secret_store(&paths.secrets_dir());
+            let managed_storage = storage_state::ManagedStorage::from_open_result_with_secret_store(
+                SqliteStorage::open(paths.database_path(), paths.backups_dir()),
+                paths.database_path(),
+                Some(std::sync::Arc::clone(&secret_store)),
+            );
+
             if let Ok(ready_storage) = managed_storage.require_ready() {
+                match ready_storage.migrate_legacy_plaintext_route_headers() {
+                    Ok(count) if count > 0 => {
+                        tracing::info!(
+                            migrated_route_headers = count,
+                            "Externalized legacy plaintext sensitive route headers into SecretStore"
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::warn!(error = %e, "Failed migrating legacy plaintext route headers");
+                    }
+                }
                 let migrated_keys = certificates::migrate_legacy_private_keys(
                     &ready_storage,
                     secret_store.as_ref(),

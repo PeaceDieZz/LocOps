@@ -585,11 +585,27 @@ impl fmt::Display for HeaderDirection {
 }
 
 /// Custom header rule for reverse-proxy requests or responses.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct HeaderRule {
     pub name: String,
     pub value: String,
     pub direction: HeaderDirection,
+}
+
+impl fmt::Debug for HeaderRule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let display_value =
+            if crate::application::diagnostics_service::is_sensitive_header_name(&self.name) {
+                "[REDACTED]"
+            } else {
+                self.value.as_str()
+            };
+        f.debug_struct("HeaderRule")
+            .field("name", &self.name)
+            .field("value", &display_value)
+            .field("direction", &self.direction)
+            .finish()
+    }
 }
 
 impl HeaderRule {
@@ -715,4 +731,26 @@ pub struct ChangeRecord {
     pub baseline_route: Option<Route>,
     pub candidate_route: Option<Route>,
     pub timestamp_epoch_s: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_header_rule_debug_redacts_sensitive_values() {
+        let auth = HeaderRule::new(
+            "Authorization",
+            "Bearer top-secret-xyz",
+            HeaderDirection::Request,
+        );
+        let debug_auth = format!("{auth:?}");
+        assert!(!debug_auth.contains("top-secret-xyz"));
+        assert!(debug_auth.contains("[REDACTED]"));
+
+        let safe = HeaderRule::new("X-Custom-Id", "node-42", HeaderDirection::Response);
+        let debug_safe = format!("{safe:?}");
+        assert!(debug_safe.contains("node-42"));
+        assert!(!debug_safe.contains("[REDACTED]"));
+    }
 }

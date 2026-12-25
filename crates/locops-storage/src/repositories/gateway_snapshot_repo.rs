@@ -8,11 +8,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 use locops_core::domain::config_history::{
-    ManagedStateSnapshot, ProjectSnapshotItem, RouteFirewallRuleSnapshot,
+    redact_route_sensitive_headers, ManagedStateSnapshot, ProjectSnapshotItem,
+    RouteFirewallRuleSnapshot,
 };
 use locops_core::domain::dns::DomainKind;
 use locops_core::domain::errors::DomainError;
 use locops_core::domain::models::{ProjectId, Route, RouteStatus};
+use locops_core::ports::SecretStorePort;
+
+use crate::repositories::route_repo::externalize_route_headers_for_db;
 
 const MAX_RETAINED_SNAPSHOTS: i64 = 50;
 
@@ -55,13 +59,27 @@ pub struct GatewayConfigSnapshotEntry {
 #[derive(Clone)]
 pub struct SqliteGatewaySnapshotRepository {
     conn: Arc<Mutex<Connection>>,
+    secret_store: Option<Arc<dyn SecretStorePort>>,
 }
 
 impl SqliteGatewaySnapshotRepository {
     /// Creates a new `SqliteGatewaySnapshotRepository` backed by the shared SQLite connection.
     #[must_use]
     pub fn new(conn: Arc<Mutex<Connection>>) -> Self {
-        Self { conn }
+        Self {
+            conn,
+            secret_store: None,
+        }
+    }
+
+    /// Creates a new `SqliteGatewaySnapshotRepository` with an attached `SecretStorePort`
+    /// for externalizing sensitive headers during rollback restoration.
+    #[must_use]
+    pub fn with_secret_store(
+        conn: Arc<Mutex<Connection>>,
+        secret_store: Option<Arc<dyn SecretStorePort>>,
+    ) -> Self {
+        Self { conn, secret_store }
     }
 
     /// Persists a new configuration snapshot including an optional redacted `ManagedStateSnapshot` and label.
@@ -579,8 +597,10 @@ impl SqliteGatewaySnapshotRepository {
                 RouteStatus::Degraded => "degraded",
                 RouteStatus::Error => "error",
             };
+            let externalized_headers =
+                externalize_route_headers_for_db(route, self.secret_store.as_deref())?;
             let headers_json =
-                serde_json::to_string(&route.custom_headers).unwrap_or_else(|_| "[]".to_string());
+                serde_json::to_string(&externalized_headers).unwrap_or_else(|_| "[]".to_string());
             let ws_int: i64 = if route.websocket_support { 1 } else { 0 };
 
             tx.execute(
@@ -711,8 +731,10 @@ impl SqliteGatewaySnapshotRepository {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let routes_json =
-            serde_json::to_string(routes).map_err(|e| DomainError::Internal(e.to_string()))?;
+        let redacted_routes: Vec<Route> =
+            routes.iter().map(redact_route_sensitive_headers).collect();
+        let routes_json = serde_json::to_string(&redacted_routes)
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
         let state_json: Option<String> = state_snapshot
             .map(serde_json::to_string)
             .transpose()
@@ -759,7 +781,7 @@ impl SqliteGatewaySnapshotRepository {
             id,
             timestamp_epoch_s: now,
             config_hash: config_hash.to_string(),
-            routes: routes.to_vec(),
+            routes: redacted_routes,
             caddyfile_preview: caddyfile_preview.to_string(),
             trigger_kind: trigger_kind.to_string(),
             label: label.map(str::to_string),

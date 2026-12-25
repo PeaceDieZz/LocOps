@@ -15,6 +15,7 @@ use crate::domain::dns::{DomainKind, DomainRegistryEntry};
 use crate::domain::firewall::FirewallAction;
 use crate::domain::helper::{FirewallProfile, RuleDirection, TransportProtocol};
 use crate::domain::models::{Project, Route, RouteStatus, TlsMode};
+use crate::domain::secrets::SECRET_URI_SCHEME;
 
 /// Current schema version for serialized `ManagedStateSnapshot` payloads.
 pub const MANAGED_STATE_SCHEMA_VERSION: u32 = 1;
@@ -113,6 +114,40 @@ fn build_redacted_route_items(routes: &[Route]) -> (Vec<RouteSnapshotItem>, usiz
     (items, redacted_count)
 }
 
+/// Returns a cloned `Route` whose sensitive `custom_headers` values (unless already a
+/// `locops-secret://` reference) are replaced with `"[REDACTED]"`.
+#[must_use]
+pub fn redact_route_sensitive_headers(route: &Route) -> Route {
+    let mut cloned = route.clone();
+    for h in &mut cloned.custom_headers {
+        if is_sensitive_header_name(&h.name) && !h.value.starts_with(SECRET_URI_SCHEME) {
+            h.value = "[REDACTED]".to_string();
+        }
+    }
+    cloned
+}
+
+/// Redacts sensitive HTTP header directives inside a preserved unmanaged directive string
+/// (handling `@global: ...` and `@site(domain): ...` prefixes cleanly).
+#[must_use]
+pub fn redact_preserved_directive(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("@global:") {
+        let body = rest.trim_start();
+        return format!("@global: {}", redact_caddyfile_sensitive_headers(body));
+    }
+    if let Some(rest) = trimmed.strip_prefix("@site(") {
+        if let Some((site_domain, body)) = rest.split_once("):") {
+            let clean_body = body.trim_start();
+            return format!(
+                "@site({site_domain}): {}",
+                redact_caddyfile_sensitive_headers(clean_body)
+            );
+        }
+    }
+    redact_caddyfile_sensitive_headers(trimmed)
+}
+
 /// Redacts sensitive HTTP header directive values inside a rendered Caddyfile snippet.
 #[must_use]
 pub fn redact_caddyfile_sensitive_headers(caddyfile: &str) -> String {
@@ -173,9 +208,9 @@ pub fn redact_caddyfile_sensitive_headers(caddyfile: &str) -> String {
                 out.push_str(segment);
                 continue;
             }
-            // Handle optional `@matcher` token (e.g. `header @api Authorization "Bearer ..."`)
+            // Handle optional `@matcher`, `*` wildcard, or `/path/*` matcher token before header name.
             let (prefix, header_name, has_val) = match second {
-                Some(tok) if tok.starts_with('@') => {
+                Some(tok) if tok == "*" || tok.starts_with('@') || tok.starts_with('/') => {
                     let hname = tokens.next();
                     (format!("{dir} {tok}"), hname, tokens.next().is_some())
                 }
@@ -205,6 +240,38 @@ pub fn redact_caddyfile_sensitive_headers(caddyfile: &str) -> String {
     out
 }
 
+fn redact_header_value_entry(header_val: &mut serde_json::Value) -> bool {
+    match header_val {
+        serde_json::Value::String(s) => {
+            if s != "[REDACTED]" {
+                *s = "[REDACTED]".to_string();
+                true
+            } else {
+                false
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            let mut modified = false;
+            for item in arr.iter_mut() {
+                if let Some(s) = item.as_str() {
+                    if s != "[REDACTED]" {
+                        *item = serde_json::Value::String("[REDACTED]".to_string());
+                        modified = true;
+                    }
+                } else {
+                    *item = serde_json::Value::String("[REDACTED]".to_string());
+                    modified = true;
+                }
+            }
+            modified
+        }
+        other => {
+            *other = serde_json::Value::String("[REDACTED]".to_string());
+            true
+        }
+    }
+}
+
 fn redact_caddy_header_map(headers_obj: &mut serde_json::Map<String, serde_json::Value>) -> bool {
     let mut modified = false;
     for dir_key in ["request", "response"] {
@@ -219,32 +286,20 @@ fn redact_caddy_header_map(headers_obj: &mut serde_json::Map<String, serde_json:
                 if !is_sensitive_header_name(header_name) {
                     continue;
                 }
-                match header_val {
-                    serde_json::Value::String(s) => {
-                        if s != "[REDACTED]" {
-                            *s = "[REDACTED]".to_string();
-                            modified = true;
-                        }
-                    }
-                    serde_json::Value::Array(arr) => {
-                        for item in arr.iter_mut() {
-                            if let Some(s) = item.as_str() {
-                                if s != "[REDACTED]" {
-                                    *item = serde_json::Value::String("[REDACTED]".to_string());
-                                    modified = true;
-                                }
-                            } else {
-                                *item = serde_json::Value::String("[REDACTED]".to_string());
-                                modified = true;
-                            }
-                        }
-                    }
-                    other => {
-                        *other = serde_json::Value::String("[REDACTED]".to_string());
-                        modified = true;
-                    }
+                if redact_header_value_entry(header_val) {
+                    modified = true;
                 }
             }
+        }
+    }
+
+    // Also redact flat header maps (e.g. `static_response.headers`: `{"Set-Cookie": ["..."]}`).
+    for (key, val) in headers_obj.iter_mut() {
+        if key == "request" || key == "response" {
+            continue;
+        }
+        if is_sensitive_header_name(key) && redact_header_value_entry(val) {
+            modified = true;
         }
     }
     modified
@@ -1383,5 +1438,48 @@ app.localhost {
             root["apps"]["tls"]["certificates"]["load_files"][0]["key"],
             "/runtime/tls/cert-1.key"
         );
+    }
+
+    #[test]
+    fn test_redact_wildcard_path_question_and_static_response_headers() {
+        let cf = "\
+app.localhost {
+    header * Authorization \"Bearer WILDCARD_SECRET\"
+    header /api/* X-Api-Key \"PATH_SECRET\"
+    header ?Authorization \"Bearer DEFAULT_SECRET\"
+}
+";
+        let redacted_cf = redact_caddyfile_sensitive_headers(cf);
+        assert!(!redacted_cf.contains("WILDCARD_SECRET"));
+        assert!(!redacted_cf.contains("PATH_SECRET"));
+        assert!(!redacted_cf.contains("DEFAULT_SECRET"));
+        assert!(redacted_cf.contains("header * Authorization \"[REDACTED]\""));
+        assert!(redacted_cf.contains("header /api/* X-Api-Key \"[REDACTED]\""));
+        assert!(redacted_cf.contains("header ?Authorization \"[REDACTED]\""));
+
+        let mut static_resp = serde_json::json!({
+            "apps": {
+                "http": {
+                    "servers": {
+                        "locops": {
+                            "routes": [{
+                                "handle": [{
+                                    "handler": "static_response",
+                                    "status_code": 200,
+                                    "headers": {
+                                        "Set-Cookie": ["sid=top-secret-cookie"],
+                                        "X-Safe": ["ok"]
+                                    }
+                                }]
+                            }]
+                        }
+                    }
+                }
+            }
+        });
+        assert!(redact_caddy_json_http_headers(&mut static_resp));
+        let rendered = static_resp.to_string();
+        assert!(!rendered.contains("top-secret-cookie"));
+        assert!(rendered.contains("ok"));
     }
 }

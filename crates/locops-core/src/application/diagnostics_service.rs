@@ -17,7 +17,7 @@ use crate::ports::diagnostics::NetworkProbePort;
 pub fn is_sensitive_header_name(name: &str) -> bool {
     let lower = name
         .trim()
-        .trim_start_matches(['+', '-'])
+        .trim_start_matches(['+', '-', '?'])
         .to_ascii_lowercase();
     matches!(
         lower.as_str(),

@@ -25,12 +25,21 @@ const ARGON2_M_COST_KIB: u32 = 19_456;
 const ARGON2_T_COST: u32 = 2;
 const ARGON2_P_COST: u32 = 1;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum KeyMaterial {
     /// Direct 256-bit key (used for V2 Argon2id KDF and legacy V1 fallback read compatibility).
     Raw32(Arc<Zeroizing<[u8; 32]>>),
     /// User/system passphrase material processed strictly via V2 Argon2id KDF.
     Passphrase(Arc<Zeroizing<Vec<u8>>>),
+}
+
+impl std::fmt::Debug for KeyMaterial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Raw32(_) => f.write_str("KeyMaterial::Raw32([REDACTED])"),
+            Self::Passphrase(_) => f.write_str("KeyMaterial::Passphrase([REDACTED])"),
+        }
+    }
 }
 
 impl KeyMaterial {
@@ -50,7 +59,7 @@ impl KeyMaterial {
 }
 
 /// Serializable record stored within the encrypted file payload.
-#[derive(Debug, Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 struct StoredRecord {
     namespace: String,
     key: String,
@@ -59,12 +68,31 @@ struct StoredRecord {
     payload: Vec<u8>,
 }
 
+impl std::fmt::Debug for StoredRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredRecord")
+            .field("namespace", &self.namespace)
+            .field("key", &self.key)
+            .field("payload", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// Fallback file-based secret vault protected by Argon2id + AES-256-GCM authenticated encryption.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct EncryptedFileVault {
     vault_path: PathBuf,
     key_material: KeyMaterial,
     lock: Arc<RwLock<()>>,
+}
+
+impl std::fmt::Debug for EncryptedFileVault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EncryptedFileVault")
+            .field("vault_path", &self.vault_path)
+            .field("key_material", &self.key_material)
+            .finish()
+    }
 }
 
 impl EncryptedFileVault {
@@ -833,5 +861,27 @@ mod tests {
                 .expect_err("symlink keyfile must fail");
             assert!(sym_err.to_string().contains("non-symlink"));
         }
+    }
+
+    #[test]
+    fn test_vault_debug_redacts_key_material_and_passphrase() {
+        let vault = EncryptedFileVault::new_with_passphrase(
+            PathBuf::from("dummy.enc"),
+            b"super-secret-passphrase-abc",
+        );
+        let dbg = format!("{vault:?}");
+        assert!(!dbg.contains("super-secret-passphrase-abc"));
+        assert!(dbg.contains("[REDACTED]"));
+
+        let record = StoredRecord {
+            namespace: "tls".into(),
+            key: "k1".into(),
+            description: None,
+            created_at_epoch_s: 1,
+            payload: b"PRIVATE_KEY_MATERIAL".to_vec(),
+        };
+        let rec_dbg = format!("{record:?}");
+        assert!(!rec_dbg.contains("PRIVATE_KEY_MATERIAL"));
+        assert!(rec_dbg.contains("[REDACTED]"));
     }
 }

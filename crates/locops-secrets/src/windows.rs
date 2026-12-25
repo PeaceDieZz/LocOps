@@ -8,6 +8,7 @@ use windows_sys::Win32::Security::Credentials::{
     CredDeleteW, CredEnumerateW, CredFree, CredReadW, CredWriteW, CREDENTIALW,
     CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
 };
+use zeroize::Zeroizing;
 
 /// Helper to convert a string to a null-terminated UTF-16 wide string.
 fn to_wide_null(s: &str) -> Vec<u16> {
@@ -36,6 +37,7 @@ unsafe fn wide_to_string(ptr: *const u16) -> String {
 const CRED_MAX_BLOB: usize = 2560;
 const CHUNK_SIZE: usize = 2400;
 const MAX_SECRET_BYTES: usize = 65_536;
+const MAX_CHUNKS: usize = MAX_SECRET_BYTES.div_ceil(CHUNK_SIZE);
 const CHUNK_MANIFEST_PREFIX: &[u8] = b"LOCOPS_CHUNKED_V1:";
 const CHUNK_KEY_MARKER: &str = "#chunk-";
 
@@ -92,7 +94,7 @@ impl WindowsCredentialStore {
         Ok(())
     }
 
-    fn read_raw_cred(target_name: &str) -> Result<Option<Vec<u8>>, AppError> {
+    fn read_raw_cred(target_name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, AppError> {
         let target_name_w = to_wide_null(target_name);
 
         let mut cred_ptr: *mut CREDENTIALW = std::ptr::null_mut();
@@ -120,9 +122,9 @@ impl WindowsCredentialStore {
             let size = (*cred_ptr).CredentialBlobSize as usize;
             let blob_ptr = (*cred_ptr).CredentialBlob;
             let bytes = if size == 0 || blob_ptr.is_null() {
-                Vec::new()
+                Zeroizing::new(Vec::new())
             } else {
-                let copy = std::slice::from_raw_parts(blob_ptr, size).to_vec();
+                let copy = Zeroizing::new(std::slice::from_raw_parts(blob_ptr, size).to_vec());
                 std::ptr::write_bytes(blob_ptr, 0, size);
                 copy
             };
@@ -192,7 +194,7 @@ impl SecretStorePort for WindowsCredentialStore {
             })
             .unwrap_or(0);
 
-        if bytes.len() <= CRED_MAX_BLOB {
+        if bytes.len() <= CRED_MAX_BLOB && !bytes.starts_with(CHUNK_MANIFEST_PREFIX) {
             Self::write_raw_cred(&target_name, bytes)?;
             if previous_chunk_count > 0 {
                 Self::cleanup_chunks(&target_name, previous_chunk_count);
@@ -238,7 +240,12 @@ impl SecretStorePort for WindowsCredentialStore {
                     "Invalid chunk count in manifest for '{target_name}'"
                 ))
             })?;
-            let mut combined = Vec::new();
+            if count == 0 || count > MAX_CHUNKS {
+                return Err(AppError::platform(format!(
+                    "Out-of-bounds chunk count {count} in manifest for '{target_name}'"
+                )));
+            }
+            let mut combined = Zeroizing::new(Vec::new());
             for idx in 0..count {
                 let chunk_target = format!("{target_name}{CHUNK_KEY_MARKER}{idx}");
                 let chunk = Self::read_raw_cred(&chunk_target)?.ok_or_else(|| {
@@ -248,10 +255,12 @@ impl SecretStorePort for WindowsCredentialStore {
                 })?;
                 combined.extend_from_slice(&chunk);
             }
-            return Ok(Some(SecretValue::from_bytes(combined)));
+            return Ok(Some(SecretValue::from_bytes(std::mem::take(
+                &mut *combined,
+            ))));
         }
 
-        Ok(Some(SecretValue::from_bytes(raw)))
+        Ok(Some(SecretValue::from_bytes(raw.to_vec())))
     }
 
     fn delete_secret(&self, secret_ref: &SecretRef) -> Result<bool, AppError> {
@@ -295,11 +304,17 @@ impl SecretStorePort for WindowsCredentialStore {
 
         let mut results = Vec::with_capacity(count as usize);
         if !creds_ptr.is_null() {
-            // SAFETY: `CredEnumerateW` returned `count` valid pointers at `creds_ptr`, freed once via `CredFree`.
+            // SAFETY: `CredEnumerateW` returned `count` valid pointers at `creds_ptr`; we scrub
+            // each native `CredentialBlob` buffer before freeing the enumeration once via `CredFree`.
             unsafe {
                 for i in 0..count as usize {
                     let cred = *creds_ptr.add(i);
                     if !cred.is_null() {
+                        let size = (*cred).CredentialBlobSize as usize;
+                        let blob_ptr = (*cred).CredentialBlob;
+                        if size > 0 && !blob_ptr.is_null() {
+                            std::ptr::write_bytes(blob_ptr, 0, size);
+                        }
                         let target_name = wide_to_string((*cred).TargetName);
                         if let Some(rest) = target_name.strip_prefix("LocOps:") {
                             if let Some((ns, key)) = rest.split_once('/') {

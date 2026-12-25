@@ -9,9 +9,13 @@ use rusqlite::{params, TransactionBehavior};
 use locops_core::domain::app_error::AppError;
 use locops_core::domain::backup::BackupRestoreMode;
 use locops_core::domain::certificates::{CertificateMetadata, CertificateSource};
+use locops_core::domain::config_history::{
+    redact_preserved_directive, redact_route_sensitive_headers,
+};
 use locops_core::domain::dns::{DomainKind, DomainRegistryEntry};
 use locops_core::domain::models::{Project, Route, RouteStatus, TlsMode};
 
+use crate::repositories::route_repo::externalize_route_headers_for_db;
 use crate::repositories::GatewaySavedConfigEntry;
 use crate::SqliteStorage;
 
@@ -147,7 +151,9 @@ impl SqliteStorage {
                     })?;
                 }
 
-                let headers_json = serde_json::to_string(&route.custom_headers)
+                let externalized_headers =
+                    externalize_route_headers_for_db(route, self.secret_store.as_deref())?;
+                let headers_json = serde_json::to_string(&externalized_headers)
                     .map_err(|e| AppError::internal(format!("Failed serializing headers: {e}")))?;
                 let ws_int: i64 = if route.websocket_support { 1 } else { 0 };
 
@@ -261,13 +267,22 @@ impl SqliteStorage {
                     })?;
                 }
 
-                let routes_json = serde_json::to_string(&cfg.routes).map_err(|e| {
+                let redacted_routes: Vec<Route> = cfg
+                    .routes
+                    .iter()
+                    .map(redact_route_sensitive_headers)
+                    .collect();
+                let redacted_preserved: Vec<String> = cfg
+                    .preserved_directives
+                    .iter()
+                    .map(|d| redact_preserved_directive(d))
+                    .collect();
+                let routes_json = serde_json::to_string(&redacted_routes).map_err(|e| {
                     AppError::internal(format!("Failed serializing saved config routes: {e}"))
                 })?;
-                let preserved_json =
-                    serde_json::to_string(&cfg.preserved_directives).map_err(|e| {
-                        AppError::internal(format!("Failed serializing preserved directives: {e}"))
-                    })?;
+                let preserved_json = serde_json::to_string(&redacted_preserved).map_err(|e| {
+                    AppError::internal(format!("Failed serializing preserved directives: {e}"))
+                })?;
 
                 tx.execute(
                     r#"

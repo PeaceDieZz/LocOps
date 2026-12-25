@@ -698,9 +698,12 @@ pub fn handle_rollback_to_snapshot_with_firewall<
     AppError,
 > {
     let snapshot_repo = storage.gateway_snapshot_repository();
-    let target = snapshot_repo
+    let mut target = snapshot_repo
         .get_snapshot(snapshot_id)?
         .ok_or_else(|| AppError::not_found(format!("Config snapshot '{snapshot_id}' not found")))?;
+
+    let current_live_routes = storage.route_repository().list_all_routes()?;
+    let _ = hydrate_redacted_route_headers(&mut target.routes, &current_live_routes);
 
     let active_target_routes: Vec<Route> = target
         .routes
@@ -3410,7 +3413,29 @@ mod tests {
                 .find(|h| h.name == "Authorization")
                 .unwrap()
                 .value,
-            "Bearer TOP_SECRET_999"
+            "[REDACTED]",
+            "persisted saved profile routes must redact sensitive header values"
+        );
+        let apply_redacted_res = handle_apply_saved_config(
+            &storage,
+            &provider,
+            &secret_store,
+            &paths.runtime_tls_dir(),
+            &saved_from_redacted.id,
+        )
+        .expect("apply saved redacted profile hydrates secret from SecretStore");
+        assert!(apply_redacted_res.restored);
+        let live_routes_after_redacted_apply =
+            storage.route_repository().list_all_routes().unwrap();
+        assert_eq!(
+            live_routes_after_redacted_apply[0]
+                .custom_headers
+                .iter()
+                .find(|h| h.name == "Authorization")
+                .unwrap()
+                .value,
+            "Bearer TOP_SECRET_999",
+            "applying saved redacted profile must hydrate live route secret via SecretStore"
         );
 
         // 4. Save current as JSON (has load_files referencing runtime/tls/<id>.key, NOT on disk) and apply it

@@ -6,6 +6,7 @@ use std::sync::{Arc, RwLock};
 
 use chrono::Utc;
 use locops_core::domain::app_error::{AppError, ErrorCategory, ErrorCode};
+use locops_core::ports::SecretStorePort;
 use locops_storage::migrations::{restore_from_backup, verify_sqlite_file_integrity};
 use locops_storage::{SqliteStorage, StorageError};
 use serde::{Deserialize, Serialize};
@@ -36,14 +37,28 @@ pub struct StorageHealthInfo {
 #[derive(Clone)]
 pub struct ManagedStorage {
     state: Arc<RwLock<Result<SqliteStorage, StorageRecoveryState>>>,
+    secret_store: Option<Arc<dyn SecretStorePort>>,
 }
 
 impl ManagedStorage {
     /// Wraps the startup `SqliteStorage::open(...)` result without ever falling back to in-memory storage.
     #[must_use]
     pub fn from_open_result(res: Result<SqliteStorage, StorageError>, db_path: PathBuf) -> Self {
+        Self::from_open_result_with_secret_store(res, db_path, None)
+    }
+
+    /// Wraps the startup `SqliteStorage::open(...)` result with an attached `SecretStorePort`.
+    #[must_use]
+    pub fn from_open_result_with_secret_store(
+        res: Result<SqliteStorage, StorageError>,
+        db_path: PathBuf,
+        secret_store: Option<Arc<dyn SecretStorePort>>,
+    ) -> Self {
         let inner = match res {
-            Ok(storage) => Ok(storage),
+            Ok(storage) => Ok(match secret_store {
+                Some(ref store) => storage.with_secret_store(Arc::clone(store)),
+                None => storage,
+            }),
             Err(err) => Err(StorageRecoveryState {
                 db_path,
                 error_message: err.to_string(),
@@ -51,6 +66,7 @@ impl ManagedStorage {
         };
         Self {
             state: Arc::new(RwLock::new(inner)),
+            secret_store,
         }
     }
 
@@ -174,7 +190,18 @@ impl ManagedStorage {
         }
 
         let opened = match SqliteStorage::open(&db_path, paths.backups_dir()) {
-            Ok(s) => s,
+            Ok(s) => {
+                let attached = match self.secret_store {
+                    Some(ref store) => s.with_secret_store(Arc::clone(store)),
+                    None => s,
+                };
+                if let Err(mig_err) = attached.migrate_legacy_plaintext_route_headers() {
+                    tracing::warn!(
+                        "Failed migrating legacy plaintext route headers after restore: {mig_err}"
+                    );
+                }
+                attached
+            }
             Err(err) => {
                 let app_err: AppError = err.into();
                 *guard = Err(StorageRecoveryState {
@@ -255,7 +282,10 @@ impl ManagedStorage {
         }
 
         let opened = match SqliteStorage::open(&db_path, &backup_dir) {
-            Ok(s) => s,
+            Ok(s) => match self.secret_store {
+                Some(ref store) => s.with_secret_store(Arc::clone(store)),
+                None => s,
+            },
             Err(err) => {
                 let app_err: AppError = err.into();
                 *guard = Err(StorageRecoveryState {

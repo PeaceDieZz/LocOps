@@ -3,22 +3,144 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::{Arc, Mutex};
 
+use locops_core::application::diagnostics_service::is_sensitive_header_name;
 use locops_core::domain::errors::DomainError;
 use locops_core::domain::models::{
-    DomainName, HeaderRule, ProjectId, Route, RouteId, RouteStatus, TlsMode, UpstreamTarget,
+    DomainName, HeaderDirection, HeaderRule, ProjectId, Route, RouteId, RouteStatus, TlsMode,
+    UpstreamTarget,
 };
-use locops_core::ports::RouteRepositoryPort;
+use locops_core::domain::secrets::{SecretRef, SecretValue, SECRET_URI_SCHEME};
+use locops_core::ports::{RouteRepositoryPort, SecretStorePort};
+
+pub(crate) const ROUTE_HEADER_SECRET_NAMESPACE: &str = "route_header";
+
+fn encode_header_secret_key(
+    route_id: &RouteId,
+    direction: HeaderDirection,
+    header_name: &str,
+) -> String {
+    let dir_tag = match direction {
+        HeaderDirection::Request => "req",
+        HeaderDirection::Response => "resp",
+    };
+    let lower = header_name.trim().to_ascii_lowercase();
+    let mut hex = String::with_capacity(lower.len() * 2);
+    for b in lower.as_bytes() {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    format!("{}_{}_{}", route_id, dir_tag, hex)
+}
+
+#[must_use]
+pub(crate) fn route_header_secret_ref(
+    route_id: &RouteId,
+    direction: HeaderDirection,
+    header_name: &str,
+) -> SecretRef {
+    SecretRef::new(
+        ROUTE_HEADER_SECRET_NAMESPACE,
+        encode_header_secret_key(route_id, direction, header_name),
+    )
+}
+
+pub(crate) fn externalize_route_headers_for_db(
+    route: &Route,
+    secret_store: Option<&dyn SecretStorePort>,
+) -> Result<Vec<HeaderRule>, DomainError> {
+    let Some(store) = secret_store else {
+        return Ok(route.custom_headers.clone());
+    };
+    let mut out = Vec::with_capacity(route.custom_headers.len());
+    for h in &route.custom_headers {
+        if is_sensitive_header_name(&h.name) {
+            if h.value.starts_with(SECRET_URI_SCHEME) || h.value == "[REDACTED]" {
+                out.push(h.clone());
+            } else {
+                let sref = route_header_secret_ref(&route.id, h.direction, &h.name);
+                store
+                    .set_secret(&sref, &SecretValue::from_str(&h.value))
+                    .map_err(|e| {
+                        DomainError::Repository(format!(
+                            "Failed storing sensitive header '{}' in SecretStore: {}",
+                            h.name, e.message
+                        ))
+                    })?;
+                out.push(HeaderRule::new(h.name.clone(), sref.to_uri(), h.direction));
+            }
+        } else {
+            out.push(h.clone());
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn resolve_route_headers_from_db(
+    mut headers: Vec<HeaderRule>,
+    secret_store: Option<&dyn SecretStorePort>,
+) -> Vec<HeaderRule> {
+    let Some(store) = secret_store else {
+        return headers;
+    };
+    for h in &mut headers {
+        if h.value.starts_with(SECRET_URI_SCHEME) {
+            if let Ok(sref) = SecretRef::from_uri(&h.value) {
+                if let Ok(Some(secret)) = store.get_secret(&sref) {
+                    if let Ok(plain) = secret.expose_str() {
+                        h.value = plain.to_string();
+                    }
+                }
+            }
+        }
+    }
+    headers
+}
+
+pub(crate) fn cleanup_removed_route_header_secrets(
+    old_headers: &[HeaderRule],
+    new_headers: &[HeaderRule],
+    secret_store: Option<&dyn SecretStorePort>,
+) {
+    let Some(store) = secret_store else {
+        return;
+    };
+    for old_h in old_headers {
+        if !old_h.value.starts_with(SECRET_URI_SCHEME) {
+            continue;
+        }
+        let still_used = new_headers.iter().any(|nh| nh.value == old_h.value);
+        if !still_used {
+            if let Ok(sref) = SecretRef::from_uri(&old_h.value) {
+                if sref.namespace == ROUTE_HEADER_SECRET_NAMESPACE {
+                    let _ = store.delete_secret(&sref);
+                }
+            }
+        }
+    }
+}
 
 /// SQLite-backed implementation of `RouteRepositoryPort`.
 #[derive(Clone)]
 pub struct SqliteRouteRepository {
     conn: Arc<Mutex<Connection>>,
+    secret_store: Option<Arc<dyn SecretStorePort>>,
 }
 
 impl SqliteRouteRepository {
     /// Creates a new `SqliteRouteRepository` backed by a shared SQLite connection.
     pub fn new(conn: Arc<Mutex<Connection>>) -> Self {
-        Self { conn }
+        Self {
+            conn,
+            secret_store: None,
+        }
+    }
+
+    /// Creates a new `SqliteRouteRepository` that externalizes sensitive route headers into `secret_store`.
+    pub fn with_secret_store(
+        conn: Arc<Mutex<Connection>>,
+        secret_store: Option<Arc<dyn SecretStorePort>>,
+    ) -> Self {
+        Self { conn, secret_store }
     }
 }
 
@@ -72,7 +194,10 @@ type RouteRowTuple = (
     String,
 );
 
-fn parse_route_tuple(tuple: RouteRowTuple) -> Result<Route, DomainError> {
+fn parse_route_tuple(
+    tuple: RouteRowTuple,
+    secret_store: Option<&dyn SecretStorePort>,
+) -> Result<Route, DomainError> {
     let (
         id_raw,
         proj_id_raw,
@@ -93,7 +218,8 @@ fn parse_route_tuple(tuple: RouteRowTuple) -> Result<Route, DomainError> {
     let tls_mode = tls_mode_from_str(&tls_raw);
     let status = route_status_from_str(&status_raw);
     let websocket_support = ws_raw != 0;
-    let custom_headers: Vec<HeaderRule> = serde_json::from_str(&headers_raw).unwrap_or_default();
+    let stored_headers: Vec<HeaderRule> = serde_json::from_str(&headers_raw).unwrap_or_default();
+    let custom_headers = resolve_route_headers_from_db(stored_headers, secret_store);
 
     Ok(Route {
         id: route_id,
@@ -110,13 +236,29 @@ fn parse_route_tuple(tuple: RouteRowTuple) -> Result<Route, DomainError> {
 
 impl RouteRepositoryPort for SqliteRouteRepository {
     fn save_route(&self, route: &Route) -> Result<(), DomainError> {
+        let externalized_headers =
+            externalize_route_headers_for_db(route, self.secret_store.as_deref())?;
+
         let conn = self
             .conn
             .lock()
             .map_err(|e| DomainError::Repository(format!("Database lock poisoned: {e}")))?;
 
+        let previous_headers: Vec<HeaderRule> = conn
+            .query_row(
+                "SELECT custom_headers FROM routes WHERE id = ?1;",
+                params![route.id.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| {
+                DomainError::Repository(format!("Failed reading prior route headers: {e}"))
+            })?
+            .and_then(|raw| serde_json::from_str::<Vec<HeaderRule>>(&raw).ok())
+            .unwrap_or_default();
+
         let headers_json =
-            serde_json::to_string(&route.custom_headers).unwrap_or_else(|_| "[]".to_string());
+            serde_json::to_string(&externalized_headers).unwrap_or_else(|_| "[]".to_string());
         let ws_int: i64 = if route.websocket_support { 1 } else { 0 };
 
         conn.execute(
@@ -169,6 +311,13 @@ impl RouteRepositoryPort for SqliteRouteRepository {
             }
             other => DomainError::Repository(format!("Failed to save route: {other}")),
         })?;
+        drop(conn);
+
+        cleanup_removed_route_header_secrets(
+            &previous_headers,
+            &externalized_headers,
+            self.secret_store.as_deref(),
+        );
 
         Ok(())
     }
@@ -209,7 +358,10 @@ impl RouteRepositoryPort for SqliteRouteRepository {
             .map_err(|e| DomainError::Repository(format!("Query failed: {e}")))?;
 
         match tuple_opt {
-            Some(tuple) => Ok(Some(parse_route_tuple(tuple)?)),
+            Some(tuple) => Ok(Some(parse_route_tuple(
+                tuple,
+                self.secret_store.as_deref(),
+            )?)),
             None => Ok(None),
         }
     }
@@ -250,7 +402,10 @@ impl RouteRepositoryPort for SqliteRouteRepository {
             .map_err(|e| DomainError::Repository(format!("Query failed: {e}")))?;
 
         match tuple_opt {
-            Some(tuple) => Ok(Some(parse_route_tuple(tuple)?)),
+            Some(tuple) => Ok(Some(parse_route_tuple(
+                tuple,
+                self.secret_store.as_deref(),
+            )?)),
             None => Ok(None),
         }
     }
@@ -294,7 +449,7 @@ impl RouteRepositoryPort for SqliteRouteRepository {
         for item in rows {
             let tuple =
                 item.map_err(|e| DomainError::Repository(format!("Row read error: {e}")))?;
-            routes.push(parse_route_tuple(tuple)?);
+            routes.push(parse_route_tuple(tuple, self.secret_store.as_deref())?);
         }
 
         Ok(routes)
@@ -339,7 +494,7 @@ impl RouteRepositoryPort for SqliteRouteRepository {
         for item in rows {
             let tuple =
                 item.map_err(|e| DomainError::Repository(format!("Row read error: {e}")))?;
-            routes.push(parse_route_tuple(tuple)?);
+            routes.push(parse_route_tuple(tuple, self.secret_store.as_deref())?);
         }
 
         Ok(routes)
@@ -351,9 +506,25 @@ impl RouteRepositoryPort for SqliteRouteRepository {
             .lock()
             .map_err(|e| DomainError::Repository(format!("Database lock poisoned: {e}")))?;
 
+        let old_headers: Vec<HeaderRule> = conn
+            .query_row(
+                "SELECT custom_headers FROM routes WHERE id = ?1;",
+                params![id.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| DomainError::Repository(format!("Failed reading route headers: {e}")))?
+            .and_then(|raw| serde_json::from_str::<Vec<HeaderRule>>(&raw).ok())
+            .unwrap_or_default();
+
         let rows_affected = conn
             .execute("DELETE FROM routes WHERE id = ?1;", params![id.to_string()])
             .map_err(|e| DomainError::Repository(format!("Failed to delete route: {e}")))?;
+        drop(conn);
+
+        if rows_affected > 0 {
+            cleanup_removed_route_header_secrets(&old_headers, &[], self.secret_store.as_deref());
+        }
 
         Ok(rows_affected > 0)
     }

@@ -6,8 +6,24 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
+use locops_core::domain::config_history::{
+    redact_caddy_json_http_headers, redact_caddyfile_sensitive_headers, redact_preserved_directive,
+    redact_route_sensitive_headers,
+};
 use locops_core::domain::errors::DomainError;
 use locops_core::domain::models::{Route, RouteStatus};
+
+fn redact_saved_raw_content(format: &str, raw_content: &str) -> String {
+    if format == "json" {
+        if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(raw_content) {
+            let _ = redact_caddy_json_http_headers(&mut val);
+            if let Ok(pretty) = serde_json::to_string_pretty(&val) {
+                return pretty;
+            }
+        }
+    }
+    redact_caddyfile_sensitive_headers(raw_content)
+}
 
 const MAX_CONFIG_NAME_LEN: usize = 80;
 const MAX_CONFIG_DESC_LEN: usize = 240;
@@ -217,9 +233,16 @@ impl SqliteGatewaySavedConfigRepository {
             .map_err(|e| DomainError::Repository(format!("Database lock poisoned: {e}")))?;
 
         let now = Self::current_epoch_s();
-        let routes_json = serde_json::to_string(routes)
+        let sanitized_raw = redact_saved_raw_content(&clean_fmt, raw_content);
+        let redacted_routes: Vec<Route> =
+            routes.iter().map(redact_route_sensitive_headers).collect();
+        let redacted_preserved: Vec<String> = preserved_directives
+            .iter()
+            .map(|d| redact_preserved_directive(d))
+            .collect();
+        let routes_json = serde_json::to_string(&redacted_routes)
             .map_err(|e| DomainError::Repository(format!("Failed serializing routes: {e}")))?;
-        let preserved_json = serde_json::to_string(preserved_directives).map_err(|e| {
+        let preserved_json = serde_json::to_string(&redacted_preserved).map_err(|e| {
             DomainError::Repository(format!("Failed serializing preserved directives: {e}"))
         })?;
 
@@ -262,7 +285,7 @@ impl SqliteGatewaySavedConfigRepository {
                         clean_name,
                         clean_desc,
                         clean_fmt,
-                        raw_content,
+                        sanitized_raw,
                         routes_json,
                         preserved_json,
                         config_hash,
@@ -299,7 +322,7 @@ impl SqliteGatewaySavedConfigRepository {
                 clean_name,
                 clean_desc,
                 clean_fmt,
-                raw_content,
+                sanitized_raw,
                 routes_json,
                 preserved_json,
                 config_hash,
@@ -313,9 +336,9 @@ impl SqliteGatewaySavedConfigRepository {
             name: clean_name,
             description: clean_desc,
             source_format: clean_fmt,
-            raw_content: raw_content.to_string(),
-            routes: routes.to_vec(),
-            preserved_directives: preserved_directives.to_vec(),
+            raw_content: sanitized_raw,
+            routes: redacted_routes,
+            preserved_directives: redacted_preserved,
             config_hash: config_hash.to_string(),
             created_at_epoch_s: now,
             updated_at_epoch_s: now,

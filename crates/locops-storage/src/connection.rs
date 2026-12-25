@@ -28,6 +28,8 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StorageError> {
 pub fn open_database<P: AsRef<Path>>(path: P) -> Result<Connection, StorageError> {
     let path_ref = path.as_ref();
     if let Some(parent) = path_ref.parent() {
+        #[cfg(unix)]
+        let created_dir = !parent.exists();
         std::fs::create_dir_all(parent).map_err(|e| {
             StorageError::DatabaseOpenError(format!(
                 "Failed to create parent directory '{}': {}",
@@ -35,6 +37,10 @@ pub fn open_database<P: AsRef<Path>>(path: P) -> Result<Connection, StorageError
                 e
             ))
         })?;
+        #[cfg(unix)]
+        if created_dir {
+            restrict_unix_dir_permissions(parent);
+        }
     }
 
     let conn = Connection::open(path_ref).map_err(|e| {
@@ -44,6 +50,9 @@ pub fn open_database<P: AsRef<Path>>(path: P) -> Result<Connection, StorageError
             e
         ))
     })?;
+
+    #[cfg(unix)]
+    restrict_unix_db_permissions(path_ref);
 
     // Check schema version BEFORE mutating PRAGMA journal_mode = WAL on newer-version DB files
     let existing_version: usize = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
@@ -55,7 +64,35 @@ pub fn open_database<P: AsRef<Path>>(path: P) -> Result<Connection, StorageError
     }
 
     configure_connection(&conn)?;
+    #[cfg(unix)]
+    restrict_unix_db_permissions(path_ref);
+
     Ok(conn)
+}
+
+#[cfg(unix)]
+fn restrict_unix_dir_permissions(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = std::fs::symlink_metadata(dir) {
+        if meta.is_dir() && !meta.file_type().is_symlink() {
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+}
+
+#[cfg(unix)]
+fn restrict_unix_db_permissions(db_path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    for suffix in ["", "-wal", "-shm"] {
+        let mut os = db_path.as_os_str().to_os_string();
+        os.push(suffix);
+        let p = std::path::PathBuf::from(os);
+        if let Ok(meta) = std::fs::symlink_metadata(&p) {
+            if meta.is_file() && !meta.file_type().is_symlink() {
+                let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
 }
 
 /// Opens an ephemeral in-memory SQLite database (primarily for testing).
