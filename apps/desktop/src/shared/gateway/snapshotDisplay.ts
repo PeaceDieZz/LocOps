@@ -146,3 +146,39 @@ export function formatPreservedDirectives(rawList: string[]): ParsedPreservedDir
   }
   return out;
 }
+
+const KNOWN_TRIGGER_KINDS = new Set([
+  'initial',
+  'apply',
+  'import',
+  'route_change',
+  'pre_rollback',
+  'pre_restore',
+  'backup_restore',
+  'rollback',
+  'manual',
+]);
+
+/**
+ * Formats a Unix epoch timestamp (seconds) in the active UI locale.
+ */
+export function formatGatewayLocalTime(epochS: number, locale?: string): string {
+  if (!epochS) return '—';
+  return new Intl.DateTimeFormat(locale || undefined, {
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).format(new Date(epochS * 1000));
+}
+
+/**
+ * Translates well-known snapshot trigger kinds via localization, falling back to the raw string.
+ */
+export function getSnapshotTriggerLabel(kind: string, translate: TranslateFn): string {
+  if (KNOWN_TRIGGER_KINDS.has(kind)) {
+    return translate(`gateway.history.trigger.${kind}`);
+  }
+  return kind;
+}
