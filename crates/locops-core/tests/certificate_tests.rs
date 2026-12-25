@@ -44,6 +44,35 @@ fn test_certificate_metadata_expiry_evaluation() {
 }
 
 #[test]
+fn test_certificate_metadata_short_lived_expiry_evaluation() {
+    let now = 1_700_000_000;
+    let twelve_hours = 12 * 3600;
+
+    // 1. Fresh 12h Caddy Internal CA leaf cert with 11h remaining -> Valid (not ExpiringSoon)
+    let nb_fresh = now - 3600;
+    let na_fresh = nb_fresh + twelve_hours;
+    let (status_fresh, days_fresh) =
+        CertificateMetadata::evaluate_expiry(nb_fresh, na_fresh, now, true);
+    assert_eq!(status_fresh, CertificateStatus::Valid);
+    assert_eq!(days_fresh, 0);
+
+    // 2. 12h leaf cert with 2h remaining (<= 3h threshold) -> ExpiringSoon
+    let nb_renew = now - (10 * 3600);
+    let na_renew = nb_renew + twelve_hours;
+    let (status_renew, days_renew) =
+        CertificateMetadata::evaluate_expiry(nb_renew, na_renew, now, true);
+    assert_eq!(status_renew, CertificateStatus::ExpiringSoon);
+    assert_eq!(days_renew, 0);
+
+    // 3. Expired 12h leaf cert -> Expired (even when untrusted)
+    let nb_exp = now - (13 * 3600);
+    let na_exp = nb_exp + twelve_hours;
+    let (status_exp, days_exp) = CertificateMetadata::evaluate_expiry(nb_exp, na_exp, now, false);
+    assert_eq!(status_exp, CertificateStatus::Expired);
+    assert!(days_exp <= 0);
+}
+
+#[test]
 fn test_certificate_metadata_domain_matching() {
     let cert = CertificateMetadata {
         id: "cert-123".to_string(),

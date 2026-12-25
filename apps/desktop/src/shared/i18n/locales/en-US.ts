@@ -624,6 +624,8 @@ export const enUS: Record<string, string> = {
   'certificates.statusExpired': 'Expired',
   'certificates.statusRevoked': 'Revoked',
   'certificates.statusUntrustedRoot': 'Untrusted CA',
+  'certificates.hoursShort': '{hours}h',
+  'certificates.lessThanHour': '< 1h',
   'certificates.modalTitle': 'Certificate Details',
   'certificates.subjectCn': 'Common Name (CN)',
   'certificates.sans': 'Subject Alternative Names (SAN)',

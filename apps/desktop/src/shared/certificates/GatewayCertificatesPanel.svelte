@@ -6,6 +6,7 @@
   import { routeService } from '../routes/routeService.svelte';
   import { isTauriEnvironment } from '../layout/window';
   import { certificateService } from './certificateService.svelte';
+  import { formatCertificateValidity, getCertificateValidityTone } from './certificateDisplay';
   import CertificateModal from './CertificateModal.svelte';
   import ImportCertificateModal from './ImportCertificateModal.svelte';
   import type { CertificateMetadata } from '../../types/certificate';
@@ -329,17 +330,18 @@
 
             <!-- Validity -->
             <div>
+              {@const validityTone = getCertificateValidityTone(cert)}
               <span
                 class={cn(
                   'font-mono text-xs tabular-nums',
-                  cert.days_until_expiry < 14
-                    ? 'font-semibold text-warning-fg'
-                    : 'text-secondary-fg'
+                  validityTone === 'danger'
+                    ? 'font-semibold text-danger-fg'
+                    : validityTone === 'warning'
+                      ? 'font-semibold text-warning-fg'
+                      : 'text-secondary-fg'
                 )}
               >
-                {cert.days_until_expiry > 0
-                  ? t('gateway.daysShort', { days: cert.days_until_expiry })
-                  : t('certificates.statusExpired')}
+                {formatCertificateValidity(cert, t)}
               </span>
             </div>
 

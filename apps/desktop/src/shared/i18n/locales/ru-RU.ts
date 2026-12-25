@@ -632,6 +632,8 @@ export const ruRU: Record<string, string> = {
   'certificates.statusExpired': 'Истёк',
   'certificates.statusRevoked': 'Отозван',
   'certificates.statusUntrustedRoot': 'Недоверенный CA',
+  'certificates.hoursShort': '{hours} ч',
+  'certificates.lessThanHour': '< 1 ч',
   'certificates.modalTitle': 'Сведения о сертификате',
   'certificates.subjectCn': 'Основное имя (CN)',
   'certificates.sans': 'Альтернативные имена (SAN)',

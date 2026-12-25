@@ -109,15 +109,30 @@ impl CertificateMetadata {
         let seconds_remaining = not_after - now;
         let days_remaining = seconds_remaining / 86400;
 
+        if now >= not_after {
+            return (CertificateStatus::Expired, days_remaining.min(0));
+        }
+
+        if now < not_before {
+            return if !is_trusted {
+                (CertificateStatus::UntrustedRoot, days_remaining)
+            } else {
+                (CertificateStatus::Valid, days_remaining)
+            };
+        }
+
         if !is_trusted {
             return (CertificateStatus::UntrustedRoot, days_remaining);
         }
 
-        if now < not_before {
-            // Not yet valid
-            (CertificateStatus::Valid, days_remaining)
-        } else if now >= not_after {
-            (CertificateStatus::Expired, days_remaining)
+        let lifetime_s = not_after.saturating_sub(not_before);
+        if lifetime_s > 0 && lifetime_s <= 48 * 3600 {
+            // Short-lived certs (e.g. Caddy's 12h internal leaf certs) should only warn near renewal.
+            if seconds_remaining <= lifetime_s / 4 {
+                (CertificateStatus::ExpiringSoon, days_remaining)
+            } else {
+                (CertificateStatus::Valid, days_remaining)
+            }
         } else if days_remaining <= 14 {
             (CertificateStatus::ExpiringSoon, days_remaining)
         } else {

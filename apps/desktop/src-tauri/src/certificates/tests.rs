@@ -302,3 +302,59 @@ fn test_validate_ca_export_path_rejects_unc_and_traversal() {
     assert!(validate_ca_export_path(&dir.path().join("..").join("escape.crt"), &paths).is_err());
     assert!(validate_ca_export_path(&dir.path().join("exported-root.crt"), &paths).is_ok());
 }
+
+#[test]
+fn test_classify_live_certificate_source_and_stale_disk_filtering() {
+    assert_eq!(
+        classify_live_certificate_source(
+            "Caddy Local Authority - 2026 ECC Root",
+            TlsMode::Auto,
+            "example.com"
+        ),
+        CertificateSource::CaddyInternalCa
+    );
+    assert_eq!(
+        classify_live_certificate_source("R10 Let's Encrypt", TlsMode::Auto, "app.webdevs.fun"),
+        CertificateSource::CaddyAcme
+    );
+    assert_eq!(
+        classify_live_certificate_source("Unknown Issuer", TlsMode::InternalCa, "app.localhost"),
+        CertificateSource::CaddyInternalCa
+    );
+    assert_eq!(
+        classify_live_certificate_source("My Custom Org", TlsMode::CustomCert, "custom.local"),
+        CertificateSource::CustomImported
+    );
+
+    let mut live_domains = HashSet::new();
+    live_domains.insert("app.localhost".to_string());
+
+    let mut expired_disk_leaf =
+        parse_pem_certificate(TEST_CERT_PEM, CertificateSource::CaddyInternalCa).expect("parse");
+    expired_disk_leaf.is_root_ca = false;
+    expired_disk_leaf.subject_cn = "app.localhost".to_string();
+    expired_disk_leaf.sans = vec!["app.localhost".to_string()];
+    expired_disk_leaf.status = CertificateStatus::Expired;
+    assert!(should_skip_stale_disk_cert(
+        &expired_disk_leaf,
+        CertificateSource::CaddyInternalCa,
+        &live_domains
+    ));
+
+    let mut valid_disk_leaf = expired_disk_leaf.clone();
+    valid_disk_leaf.status = CertificateStatus::Valid;
+    assert!(!should_skip_stale_disk_cert(
+        &valid_disk_leaf,
+        CertificateSource::CaddyInternalCa,
+        &live_domains
+    ));
+
+    let mut other_domain_leaf = expired_disk_leaf;
+    other_domain_leaf.subject_cn = "other.localhost".to_string();
+    other_domain_leaf.sans = vec!["other.localhost".to_string()];
+    assert!(!should_skip_stale_disk_cert(
+        &other_domain_leaf,
+        CertificateSource::CaddyInternalCa,
+        &live_domains
+    ));
+}

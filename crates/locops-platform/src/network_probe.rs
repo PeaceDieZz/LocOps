@@ -529,6 +529,51 @@ impl NativeNetworkProbeAdapter {
     }
 }
 
+/// Returns true when a loopback TCP listener (`127.0.0.1:<port>`) accepts connections within `timeout_ms`.
+#[must_use]
+pub fn is_loopback_tcp_listening(port: u16, timeout_ms: u64) -> bool {
+    connect_loopback_tcp("127.0.0.1", port, timeout_ms).is_ok()
+}
+
+/// Performs a loopback-only TLS handshake (`127.0.0.1:<port>`) with the validated `sni_domain`
+/// and returns the presented leaf certificate DER bytes without sending an HTTP request.
+#[must_use]
+pub fn probe_loopback_tls_leaf_der(
+    port: u16,
+    sni_domain: &str,
+    timeout_ms: u64,
+) -> Option<Vec<u8>> {
+    let safe_sni = validate_header_or_sni_host(sni_domain).ok()?;
+    let server_name = ServerName::try_from(safe_sni).ok()?;
+    let (tcp, _) = connect_loopback_tcp("127.0.0.1", port, timeout_ms).ok()?;
+    let captured_chain = Arc::new(Mutex::new(Vec::new()));
+    let tls_config = build_diagnostic_tls_config(Arc::clone(&captured_chain)).ok()?;
+    let conn = ClientConnection::new(tls_config, server_name).ok()?;
+    let mut tls_stream = StreamOwned::new(conn, tcp);
+    tls_stream.conn.complete_io(&mut tls_stream.sock).ok()?;
+    let chain = captured_chain.lock().ok()?;
+    chain.first().cloned()
+}
+
+fn build_diagnostic_tls_config(
+    captured_chain: Arc<Mutex<Vec<Vec<u8>>>>,
+) -> Result<Arc<ClientConfig>, String> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = Arc::new(DiagnosticCertVerifier::new(
+        captured_chain,
+        provider.signature_verification_algorithms,
+    ));
+    let builder = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("Failed configuring TLS protocol versions: {e}"))?;
+    let mut config = builder
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Arc::new(config))
+}
+
 impl NetworkProbePort for NativeNetworkProbeAdapter {
     fn probe_tcp(&self, host: &str, port: u16, timeout_ms: u64) -> TcpProbeOutcome {
         let safe_host = match validate_loopback_connect_host(host) {
@@ -792,17 +837,9 @@ impl NetworkProbePort for NativeNetworkProbeAdapter {
         };
 
         let captured_chain = Arc::new(Mutex::new(Vec::new()));
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let verifier = Arc::new(DiagnosticCertVerifier::new(
-            Arc::clone(&captured_chain),
-            provider.signature_verification_algorithms,
-        ));
-
-        let builder = match ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-        {
-            Ok(b) => b,
-            Err(e) => {
+        let tls_config = match build_diagnostic_tls_config(Arc::clone(&captured_chain)) {
+            Ok(cfg) => cfg,
+            Err(err_msg) => {
                 return (
                     TlsProbeDetails {
                         sni_domain: safe_sni,
@@ -823,18 +860,12 @@ impl NetworkProbePort for NativeNetworkProbeAdapter {
                         is_caddy_local_ca: false,
                         chain_length: 0,
                         latency_ms: None,
-                        error: Some(format!("Failed configuring TLS protocol versions: {e}")),
+                        error: Some(err_msg),
                     },
                     None,
                 );
             }
         };
-        let mut config = builder
-            .dangerous()
-            .with_custom_certificate_verifier(verifier)
-            .with_no_client_auth();
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let tls_config = Arc::new(config);
 
         let conn = match ClientConnection::new(Arc::clone(&tls_config), server_name.clone()) {
             Ok(c) => c,
@@ -1429,5 +1460,44 @@ mod tests {
         let http = http_details.expect("HTTPS probe should retry 501 with GET");
         assert_eq!(http.method, "GET");
         assert_eq!(http.status_code, Some(200));
+    }
+
+    #[test]
+    fn test_probe_loopback_tls_leaf_der_captures_leaf_certificate() {
+        let certified =
+            rcgen::generate_simple_self_signed(vec!["leaf.localhost".to_string()]).unwrap();
+        let expected_der = certified.cert.der().as_ref().to_vec();
+        let key_der = PrivateKeyDer::try_from(certified.key_pair.serialize_der()).unwrap();
+
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let server_cfg = Arc::new(
+            ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![certified.cert.der().clone()], key_der)
+                .unwrap(),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(is_loopback_tcp_listening(port, 500));
+
+        let server_thread = std::thread::spawn(move || {
+            // Drain the check connection from `is_loopback_tcp_listening` then handle TLS.
+            if let Ok((_probe_sock, _)) = listener.accept() {}
+            if let Ok((mut sock, _)) = listener.accept() {
+                let conn = ServerConnection::new(Arc::clone(&server_cfg)).unwrap();
+                let mut tls = StreamOwned::new(conn, &mut sock);
+                let _ = tls.conn.complete_io(&mut tls.sock);
+            }
+        });
+
+        let captured = probe_loopback_tls_leaf_der(port, "leaf.localhost", 1000)
+            .expect("should capture leaf DER certificate");
+        let _ = server_thread.join();
+
+        assert_eq!(captured, expected_der);
+        assert!(probe_loopback_tls_leaf_der(port, "bad\r\nsni", 200).is_none());
     }
 }

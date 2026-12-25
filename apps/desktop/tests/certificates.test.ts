@@ -12,6 +12,10 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 import { certificateService } from '../src/shared/certificates/certificateService.svelte';
+import {
+  formatCertificateValidity,
+  getCertificateValidityTone,
+} from '../src/shared/certificates/certificateDisplay';
 
 describe('Certificate Domain Contracts & Typing (LOC-0042)', () => {
   it('correctly models CertificateMetadata for internal CA', () => {
@@ -232,5 +236,71 @@ describe('Certificate Service Workflows & State (LOC-0042)', () => {
     expect(mockInvoke).toHaveBeenCalledWith('certificates_untrust_ca');
     expect(status.is_system_trusted).toBe(false);
     expect(certificateService.caStatus?.is_system_trusted).toBe(false);
+  });
+});
+
+describe('Certificate Validity Display Formatting', () => {
+  const mockT = ((key: string, params?: Record<string, string | number>) => {
+    switch (key) {
+      case 'certificates.statusExpired':
+        return 'Expired';
+      case 'gateway.daysShort':
+        return `${params?.days}d`;
+      case 'certificates.hoursShort':
+        return `${params?.hours}h`;
+      case 'certificates.lessThanHour':
+        return '< 1h';
+      default:
+        return key;
+    }
+  }) as unknown as (key: string, params?: Record<string, string | number>) => string;
+
+  const baseCert: CertificateMetadata = {
+    id: 'cert_test',
+    source: 'caddy_internal_ca',
+    subject_cn: 'app.localhost',
+    sans: ['app.localhost'],
+    issuer: 'Caddy Local Authority',
+    not_before_epoch_s: 1700000000,
+    not_after_epoch_s: 1700043200,
+    serial_number: '01',
+    fingerprint_sha256: 'AA',
+    key_algorithm: 'ECDSA P-256',
+    is_root_ca: false,
+    status: 'valid',
+    days_until_expiry: 0,
+    in_use_by_routes: [],
+    created_at_epoch_s: 1700000000,
+  };
+
+  it('formats multi-day, 11h short-lived, <1h, and expired certificates accurately', () => {
+    const now = 1700003600; // 1h after not_before, 11h left on 12h cert
+
+    expect(
+      formatCertificateValidity(
+        { ...baseCert, days_until_expiry: 30, status: 'valid' },
+        mockT as never,
+        now
+      )
+    ).toBe('30d');
+
+    expect(formatCertificateValidity(baseCert, mockT as never, now)).toBe('11h');
+    expect(getCertificateValidityTone(baseCert)).toBe('neutral');
+
+    const almostExpired: CertificateMetadata = {
+      ...baseCert,
+      not_after_epoch_s: now + 1800,
+      status: 'expiring_soon',
+    };
+    expect(formatCertificateValidity(almostExpired, mockT as never, now)).toBe('< 1h');
+    expect(getCertificateValidityTone(almostExpired)).toBe('warning');
+
+    const expired: CertificateMetadata = {
+      ...baseCert,
+      not_after_epoch_s: now - 60,
+      status: 'expired',
+    };
+    expect(formatCertificateValidity(expired, mockT as never, now)).toBe('Expired');
+    expect(getCertificateValidityTone(expired)).toBe('danger');
   });
 });

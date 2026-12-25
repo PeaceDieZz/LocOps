@@ -11,14 +11,17 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use locops_core::domain::{
-    AppError, CaTrustStatus, CertificateMetadata, CertificateSource, SecretRef, SecretValue,
-    TlsMode, SECRET_URI_SCHEME,
+    AppError, CaTrustStatus, CertificateMetadata, CertificateSource, CertificateStatus, Route,
+    RouteStatus, SecretRef, SecretValue, TlsMode, SECRET_URI_SCHEME,
 };
 use locops_core::ports::{
     CaTrustPort, CertificateRepositoryPort, RouteRepositoryPort, SecretStorePort,
 };
 use locops_gateway::CaddyGatewayProvider;
-use locops_platform::{parse_pem_certificate, validate_key_pem, NativeCaTrustAdapter};
+use locops_platform::{
+    is_loopback_tcp_listening, parse_der_certificate, parse_pem_certificate,
+    probe_loopback_tls_leaf_der, validate_key_pem, NativeCaTrustAdapter,
+};
 use locops_storage::SqliteStorage;
 
 use crate::paths::AppPaths;
@@ -71,16 +74,88 @@ fn scan_certificate_files(dir: &Path, results: &mut Vec<PathBuf>) {
     }
 }
 
-/// Lists all active TLS certificates across custom imports and Caddy storage.
+fn classify_live_certificate_source(
+    issuer: &str,
+    tls_mode: TlsMode,
+    domain: &str,
+) -> CertificateSource {
+    if tls_mode == TlsMode::CustomCert {
+        return CertificateSource::CustomImported;
+    }
+    let issuer_lower = issuer.to_ascii_lowercase();
+    if issuer_lower.contains("caddy local") {
+        return CertificateSource::CaddyInternalCa;
+    }
+    if issuer_lower.contains("let's encrypt")
+        || issuer_lower.contains("zerossl")
+        || issuer_lower.contains("google trust")
+        || issuer_lower.contains("sectigo")
+        || issuer_lower.contains("buypass")
+        || issuer_lower.contains("(staging)")
+        || issuer_lower.contains("r3")
+        || issuer_lower.contains("r10")
+        || issuer_lower.contains("r11")
+        || issuer_lower.contains("e5")
+        || issuer_lower.contains("e6")
+    {
+        return CertificateSource::CaddyAcme;
+    }
+    if tls_mode == TlsMode::InternalCa || is_local_domain_for_internal_ca(domain) {
+        CertificateSource::CaddyInternalCa
+    } else if tls_mode == TlsMode::Auto {
+        CertificateSource::CaddyAcme
+    } else {
+        CertificateSource::SelfSigned
+    }
+}
+
+fn collect_cert_domains_lower(cert: &CertificateMetadata) -> Vec<String> {
+    let mut domains = Vec::new();
+    let cn = cert.subject_cn.trim().to_ascii_lowercase();
+    if !cn.is_empty() {
+        domains.push(cn);
+    }
+    for san in &cert.sans {
+        let s = san.trim().to_ascii_lowercase();
+        if !s.is_empty() && !domains.contains(&s) {
+            domains.push(s);
+        }
+    }
+    domains
+}
+
+fn should_skip_stale_disk_cert(
+    cert: &CertificateMetadata,
+    source: CertificateSource,
+    live_domains: &HashSet<String>,
+) -> bool {
+    if cert.is_root_ca || source != CertificateSource::CaddyInternalCa {
+        return false;
+    }
+    if cert.status != CertificateStatus::Expired {
+        return false;
+    }
+    let cert_domains = collect_cert_domains_lower(cert);
+    !cert_domains.is_empty() && cert_domains.iter().any(|d| live_domains.contains(d))
+}
+
+/// Lists all active TLS certificates across custom imports, live Gateway TLS listeners, and Caddy storage.
 pub fn handle_list_certificates(
     storage: &SqliteStorage,
     provider: &CaddyGatewayProvider,
     paths: &AppPaths,
     ca_trust: &NativeCaTrustAdapter,
 ) -> Result<Vec<CertificateMetadata>, AppError> {
+    const MAX_LIVE_ROUTE_PROBES: usize = 64;
     let now = current_epoch_s();
     let mut certificates = Vec::new();
     let mut seen_ids = HashSet::new();
+    let mut live_domains = HashSet::new();
+
+    let routes: Vec<Route> = storage
+        .route_repository()
+        .list_all_routes()
+        .unwrap_or_default();
 
     // 1. Load custom imported certificates from SQLite
     let repo = storage.certificate_repository();
@@ -100,7 +175,9 @@ pub fn handle_list_certificates(
     }
 
     // 2. Query Caddy CA status (live Admin API, local public cache, or OS trust store fallback)
+    let mut caddy_ca_trusted = true;
     if let Ok(ca_status) = handle_get_ca_status(provider, paths, ca_trust) {
+        caddy_ca_trusted = ca_status.is_system_trusted;
         if let Some(ref root_pem) = ca_status.root_cert_pem {
             if let Ok(mut root_meta) =
                 parse_pem_certificate(root_pem, CertificateSource::CaddyInternalCa)
@@ -122,7 +199,63 @@ pub fn handle_list_certificates(
         }
     }
 
-    // 3. Scan Caddy certificates directory on disk for leaf and ACME certs
+    // 3. Probe live loopback HTTPS listener (:443) for active HTTPS route leaf certificates
+    let active_https_routes: Vec<(&str, TlsMode)> = {
+        let mut seen_domains = HashSet::new();
+        let mut selected = Vec::new();
+        for route in &routes {
+            if route.status != RouteStatus::Active || route.tls_mode == TlsMode::Disabled {
+                continue;
+            }
+            let domain = route.domain.as_str();
+            let domain_lower = domain.to_ascii_lowercase();
+            if seen_domains.insert(domain_lower) {
+                selected.push((domain, route.tls_mode));
+                if selected.len() >= MAX_LIVE_ROUTE_PROBES {
+                    break;
+                }
+            }
+        }
+        selected
+    };
+
+    if !active_https_routes.is_empty() && is_loopback_tcp_listening(443, 150) {
+        for (domain, tls_mode) in active_https_routes {
+            let Some(der_bytes) = probe_loopback_tls_leaf_der(443, domain, 350) else {
+                continue;
+            };
+            let Ok(mut meta) = parse_der_certificate(&der_bytes, CertificateSource::SelfSigned)
+            else {
+                continue;
+            };
+            let source = classify_live_certificate_source(&meta.issuer, tls_mode, domain);
+            meta.source = source;
+            let is_trusted = if source == CertificateSource::CaddyInternalCa {
+                caddy_ca_trusted
+            } else {
+                true
+            };
+            let (status, days) = CertificateMetadata::evaluate_expiry(
+                meta.not_before_epoch_s,
+                meta.not_after_epoch_s,
+                now,
+                is_trusted,
+            );
+            meta.status = status;
+            meta.days_until_expiry = days;
+
+            for covered in collect_cert_domains_lower(&meta) {
+                live_domains.insert(covered);
+            }
+            live_domains.insert(domain.to_ascii_lowercase());
+
+            if seen_ids.insert(meta.id.clone()) {
+                certificates.push(meta);
+            }
+        }
+    }
+
+    // 4. Scan Caddy certificates directory on disk as fallback / ACME & stopped-gateway discovery
     let mut cert_dirs: Vec<PathBuf> = Vec::new();
     if let Some(caddy_certs_dir) = CaddyGatewayProvider::default_certificates_dir() {
         cert_dirs.push(caddy_certs_dir);
@@ -169,7 +302,24 @@ pub fn handle_list_certificates(
                     };
 
                     if let Ok(mut meta) = parse_pem_certificate(&content, source) {
+                        let is_trusted = if source == CertificateSource::CaddyInternalCa {
+                            caddy_ca_trusted
+                        } else {
+                            true
+                        };
+                        let (status, days) = CertificateMetadata::evaluate_expiry(
+                            meta.not_before_epoch_s,
+                            meta.not_after_epoch_s,
+                            now,
+                            is_trusted,
+                        );
+                        meta.status = status;
+                        meta.days_until_expiry = days;
                         meta.cert_path = Some(path.display().to_string());
+
+                        if should_skip_stale_disk_cert(&meta, source, &live_domains) {
+                            continue;
+                        }
                         if seen_ids.insert(meta.id.clone()) {
                             certificates.push(meta);
                         }
@@ -179,11 +329,8 @@ pub fn handle_list_certificates(
         }
     }
 
-    // 4. Correlate with configured routes to populate in_use_by_routes
-    let route_repo = storage.route_repository();
-    if let Ok(routes) = route_repo.list_all_routes() {
-        correlate_certificates_with_routes(&mut certificates, &routes);
-    }
+    // 5. Correlate with configured routes to populate in_use_by_routes
+    correlate_certificates_with_routes(&mut certificates, &routes);
 
     Ok(certificates)
 }

@@ -21,7 +21,9 @@ pub mod linux;
 pub use backend_probe::{probe_upstream_target, DEFAULT_BACKEND_PROBE_TIMEOUT_MS};
 pub use ca_trust::NativeCaTrustAdapter;
 pub use dns::{default_hosts_path, NativeDnsResolver, NativeHostsFileReader};
-pub use network_probe::NativeNetworkProbeAdapter;
+pub use network_probe::{
+    is_loopback_tcp_listening, probe_loopback_tls_leaf_der, NativeNetworkProbeAdapter,
+};
 pub use port_inspector::NativePortInspector;
 pub use x509_parser_adapter::{parse_der_certificate, parse_pem_certificate, validate_key_pem};
 

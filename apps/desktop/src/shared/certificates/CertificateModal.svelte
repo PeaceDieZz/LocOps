@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { t } from '../i18n/localizationService.svelte';
+  import { localizationStore, t } from '../i18n/localizationService.svelte';
   import { Badge, Button, CopyButton, Icon, Modal } from '../ui';
+  import { formatCertificateValidity, getCertificateValidityTone } from './certificateDisplay';
   import type { CertificateMetadata } from '../../types/certificate';
 
   interface Props {
@@ -14,7 +15,7 @@
   function formatDate(epochSecs: number): string {
     if (!epochSecs) return '—';
     try {
-      return new Intl.DateTimeFormat(undefined, {
+      return new Intl.DateTimeFormat(localizationStore.locale, {
         dateStyle: 'medium',
         timeStyle: 'short',
       }).format(new Date(epochSecs * 1000));
@@ -182,8 +183,16 @@
             <span class="text-[13px] text-foreground">
               {formatDate(certificate.not_after_epoch_s)}
             </span>
-            <Badge variant={certificate.days_until_expiry < 14 ? 'warning' : 'neutral'} size="sm">
-              {certificate.days_until_expiry}d
+            {@const validityTone = getCertificateValidityTone(certificate)}
+            <Badge
+              variant={validityTone === 'danger'
+                ? 'danger'
+                : validityTone === 'warning'
+                  ? 'warning'
+                  : 'neutral'}
+              size="sm"
+            >
+              {formatCertificateValidity(certificate, t)}
             </Badge>
           </div>
         </div>
