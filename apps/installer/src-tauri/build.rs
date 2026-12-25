@@ -74,6 +74,9 @@ fn build_tauri_gui() {
     // required by `rfd` / `TaskDialogIndirect` when `gui` feature is enabled.
     #[cfg(windows)]
     {
+        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            println!("cargo:rustc-link-arg=/DEPENDENTLOADFLAG:0x800");
+        }
         if let Ok(out_dir) = std::env::var("OUT_DIR") {
             let resource_path = std::path::Path::new(&out_dir).join("libresource.a");
             if resource_path.exists() {
@@ -205,6 +208,7 @@ END
                 status.success(),
                 "rc.exe failed compiling locops_setup.rc with {status}"
             );
+            println!("cargo:rustc-link-arg=/DEPENDENTLOADFLAG:0x800");
             println!(
                 "cargo:rustc-link-arg-bin=locops-setup={}",
                 res_file.display()

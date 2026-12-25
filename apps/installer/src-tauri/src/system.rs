@@ -327,18 +327,16 @@ mod win32 {
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
     use windows_sys::Win32::Security::Cryptography::{
-        CertCloseStore, CertDeleteCertificateFromStore, CertEnumCertificatesInStore,
-        CertGetNameStringW, CertOpenStore, CERT_CONTEXT, CERT_NAME_SIMPLE_DISPLAY_TYPE,
-        CERT_STORE_OPEN_EXISTING_FLAG, CERT_STORE_PROV_SYSTEM_W, CERT_STORE_READONLY_FLAG,
-        CERT_SYSTEM_STORE_CURRENT_USER, CERT_SYSTEM_STORE_LOCAL_MACHINE,
+        CERT_CONTEXT, CERT_NAME_SIMPLE_DISPLAY_TYPE, CERT_STORE_OPEN_EXISTING_FLAG,
+        CERT_STORE_PROV_SYSTEM_W, CERT_STORE_READONLY_FLAG, CERT_SYSTEM_STORE_CURRENT_USER,
+        CERT_SYSTEM_STORE_LOCAL_MACHINE,
     };
     use windows_sys::Win32::Security::{
         SetFileSecurityW, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
         PSECURITY_DESCRIPTOR,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        GetFileVersionInfoSizeW, GetFileVersionInfoW, MoveFileExW, VerQueryValueW,
-        MOVEFILE_DELAY_UNTIL_REBOOT, VS_FIXEDFILEINFO,
+        MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT, VS_FIXEDFILEINFO,
     };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
@@ -531,14 +529,23 @@ mod win32 {
         }
         let exe_w = to_wide_null(&exe_path.to_string_lossy());
         let mut dummy_handle: u32 = 0;
-        // SAFETY: Querying Win32 PE VERSIONINFO block size and contents for an existing binary.
-        let info_size = unsafe { GetFileVersionInfoSizeW(exe_w.as_ptr(), &mut dummy_handle) };
+        // SAFETY: Querying Win32 PE VERSIONINFO block size and contents via dynamic System32 `version.dll`.
+        let info_size = unsafe {
+            crate::win_dyn::version::get_file_version_info_size_w(exe_w.as_ptr(), &mut dummy_handle)
+                .unwrap_or(0)
+        };
         if info_size == 0 {
             return None;
         }
         let mut buf = vec![0u8; info_size as usize];
-        let ok_info =
-            unsafe { GetFileVersionInfoW(exe_w.as_ptr(), 0, info_size, buf.as_mut_ptr().cast()) };
+        let ok_info = unsafe {
+            crate::win_dyn::version::get_file_version_info_w(
+                exe_w.as_ptr(),
+                0,
+                info_size,
+                buf.as_mut_ptr().cast(),
+            )
+        };
         if ok_info == 0 {
             return None;
         }
@@ -546,7 +553,7 @@ mod win32 {
         let mut val_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
         let mut val_len: u32 = 0;
         let ok_query = unsafe {
-            VerQueryValueW(
+            crate::win_dyn::version::ver_query_value_w(
                 buf.as_ptr().cast(),
                 sub_w.as_ptr(),
                 &mut val_ptr,
@@ -1885,9 +1892,9 @@ mod win32 {
 
     fn store_has_caddy_ca(store_location_flag: u32) -> bool {
         let root_w = to_wide_null("Root");
-        // SAFETY: Read-only enumeration of Windows Root certificate store via CryptoAPI.
+        // SAFETY: Read-only enumeration of Windows Root certificate store via dynamic System32 `crypt32.dll`.
         unsafe {
-            let store = CertOpenStore(
+            let store = crate::win_dyn::crypt32::cert_open_store(
                 CERT_STORE_PROV_SYSTEM_W,
                 0,
                 0,
@@ -1900,17 +1907,17 @@ mod win32 {
             let mut found = false;
             let mut ctx: *const CERT_CONTEXT = std::ptr::null();
             loop {
-                ctx = CertEnumCertificatesInStore(store, ctx);
+                ctx = crate::win_dyn::crypt32::cert_enum_certificates_in_store(store, ctx);
                 if ctx.is_null() {
                     break;
                 }
                 if cert_subject_matches_caddy(ctx) {
                     found = true;
-                    windows_sys::Win32::Security::Cryptography::CertFreeCertificateContext(ctx);
+                    crate::win_dyn::crypt32::cert_free_certificate_context(ctx);
                     break;
                 }
             }
-            CertCloseStore(store, 0);
+            crate::win_dyn::crypt32::cert_close_store(store, 0);
             found
         }
     }
@@ -1933,7 +1940,7 @@ mod win32 {
         let root_w = to_wide_null("Root");
         // SAFETY: Opening Root store and deleting matching `Caddy Local Authority` certs cleanly.
         unsafe {
-            let store = CertOpenStore(
+            let store = crate::win_dyn::crypt32::cert_open_store(
                 CERT_STORE_PROV_SYSTEM_W,
                 0,
                 0,
@@ -1948,15 +1955,12 @@ mod win32 {
             let mut ctx: *const CERT_CONTEXT = std::ptr::null();
             let mut to_delete: Vec<*const CERT_CONTEXT> = Vec::new();
             loop {
-                ctx = CertEnumCertificatesInStore(store, ctx);
+                ctx = crate::win_dyn::crypt32::cert_enum_certificates_in_store(store, ctx);
                 if ctx.is_null() {
                     break;
                 }
                 if cert_subject_matches_caddy(ctx) {
-                    let dup =
-                        windows_sys::Win32::Security::Cryptography::CertDuplicateCertificateContext(
-                            ctx,
-                        );
+                    let dup = crate::win_dyn::crypt32::cert_duplicate_certificate_context(ctx);
                     if !dup.is_null() {
                         to_delete.push(dup);
                     }
@@ -1964,16 +1968,16 @@ mod win32 {
             }
 
             for item in to_delete {
-                let _ = CertDeleteCertificateFromStore(item);
+                let _ = crate::win_dyn::crypt32::cert_delete_certificate_from_store(item);
             }
-            CertCloseStore(store, 0);
+            crate::win_dyn::crypt32::cert_close_store(store, 0);
         }
         Ok(())
     }
 
     unsafe fn cert_subject_matches_caddy(ctx: *const CERT_CONTEXT) -> bool {
         let mut buf = [0u16; 512];
-        let chars = CertGetNameStringW(
+        let chars = crate::win_dyn::crypt32::cert_get_name_string_w(
             ctx,
             CERT_NAME_SIMPLE_DISPLAY_TYPE,
             0,

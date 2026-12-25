@@ -8,6 +8,8 @@ pub mod payload;
 pub mod system;
 pub mod validation;
 pub mod webview2;
+#[cfg(windows)]
+pub(crate) mod win_dyn;
 
 #[cfg(feature = "gui")]
 mod gui_runtime {

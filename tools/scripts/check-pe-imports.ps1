@@ -76,8 +76,7 @@ function Test-AllowedDll {
 
 # Tracked Wave-2 installer remediation baseline (non-KnownDLLs pending dynamic LoadLibraryExW migration)
 $Wave2BaselineByBinary = @{
-    "locops-setup.exe"     = @("wintrust.dll", "version.dll", "crypt32.dll")
-    "locops-installer.exe" = @("wintrust.dll", "version.dll", "crypt32.dll", "webview2loader.dll", "comctl32.dll", "dwmapi.dll")
+    "locops-installer.exe" = @("webview2loader.dll", "comctl32.dll", "dwmapi.dll")
 }
 
 $Targets = @()

@@ -1,8 +1,9 @@
 //! Pre-flight Microsoft Edge WebView2 Evergreen Runtime check & bootstrapper (Windows).
-//! Verifies Microsoft redirect hosts and Authenticode signature via `WinVerifyTrust`
-//! before running any downloaded Evergreen Bootstrapper.
+//! Downloads exclusively over WinHTTP HTTPS with strict Microsoft redirect allowlisting into
+//! an owner-restricted temporary directory, then holds a shared-read handle lock across
+//! `WinVerifyTrust` + `CERT_CHAIN_POLICY_MICROSOFT_ROOT` + publisher verification and execution.
 
-use crate::error::InstallerResult;
+use crate::error::{InstallerError, InstallerResult};
 
 #[cfg(windows)]
 pub fn ensure_webview2_installed(os_lang: &str) -> InstallerResult<bool> {
@@ -31,7 +32,7 @@ pub fn ensure_webview2_installed(os_lang: &str) -> InstallerResult<bool> {
     if is_webview2_present() {
         Ok(true)
     } else {
-        Err(crate::error::InstallerError::system(
+        Err(InstallerError::system(
             "WebView2 Runtime installation finished, but the runtime was still not detected.",
         ))
     }
@@ -40,6 +41,105 @@ pub fn ensure_webview2_installed(os_lang: &str) -> InstallerResult<bool> {
 #[cfg(not(windows))]
 pub fn ensure_webview2_installed(_os_lang: &str) -> InstallerResult<bool> {
     Ok(true)
+}
+
+#[must_use]
+pub(crate) fn is_allowed_microsoft_redirect_host(host: &str) -> bool {
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    lower == "go.microsoft.com"
+        || lower.ends_with(".microsoft.com")
+        || lower.ends_with(".msedge.net")
+}
+
+pub(crate) fn parse_https_url(raw: &str) -> InstallerResult<(String, u16, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return Err(InstallerError::validation(
+            "Invalid URL encountered while downloading WebView2 Bootstrapper",
+        ));
+    }
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("HTTPS://"))
+        .ok_or_else(|| {
+            InstallerError::validation("Refusing non-HTTPS URL for WebView2 Bootstrapper")
+        })?;
+    let (authority, path_part) = match rest.find(['/', '?']) {
+        Some(idx) => {
+            let (auth, tail) = rest.split_at(idx);
+            let path = if tail.starts_with('?') {
+                format!("/{tail}")
+            } else {
+                tail.to_string()
+            };
+            (auth, path)
+        }
+        None => (rest, "/".to_string()),
+    };
+    if authority.is_empty() || authority.contains('@') || authority.chars().any(char::is_whitespace)
+    {
+        return Err(InstallerError::validation(
+            "Malformed URL authority for WebView2 Bootstrapper",
+        ));
+    }
+    if path_part.chars().any(char::is_whitespace) {
+        return Err(InstallerError::validation(
+            "Malformed URL path for WebView2 Bootstrapper",
+        ));
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p_str)) if !h.contains(']') => {
+            let port = p_str.parse::<u16>().map_err(|_| {
+                InstallerError::validation("Invalid HTTPS port in WebView2 Bootstrapper URL")
+            })?;
+            if port == 0 {
+                return Err(InstallerError::validation(
+                    "Invalid HTTPS port 0 in WebView2 Bootstrapper URL",
+                ));
+            }
+            (h.to_string(), port)
+        }
+        _ => (authority.to_string(), 443u16),
+    };
+    if host.is_empty() {
+        return Err(InstallerError::validation(
+            "Missing host in WebView2 Bootstrapper URL",
+        ));
+    }
+    Ok((host, port, path_part))
+}
+
+pub(crate) fn resolve_redirect_url(
+    base_host: &str,
+    base_port: u16,
+    location: &str,
+) -> InstallerResult<String> {
+    let loc = location.trim();
+    if loc.is_empty() || loc.chars().any(char::is_control) {
+        return Err(InstallerError::validation(
+            "Empty or malformed redirect Location header",
+        ));
+    }
+    let lower = loc.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        Ok(loc.to_string())
+    } else if lower.starts_with("http://") || loc.contains("://") {
+        Err(InstallerError::validation(
+            "Refusing non-HTTPS redirect for WebView2 Bootstrapper",
+        ))
+    } else if let Some(rest) = loc.strip_prefix("//") {
+        Ok(format!("https://{rest}"))
+    } else if loc.starts_with('/') {
+        if base_port == 443 {
+            Ok(format!("https://{base_host}{loc}"))
+        } else {
+            Ok(format!("https://{base_host}:{base_port}{loc}"))
+        }
+    } else {
+        Err(InstallerError::validation(
+            "Unsupported relative redirect for WebView2 Bootstrapper",
+        ))
+    }
 }
 
 #[cfg(windows)]
@@ -134,120 +234,433 @@ fn show_confirm_dialog(title: &str, text: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn is_allowed_microsoft_redirect_host(host: &str) -> bool {
-    let lower = host.trim_end_matches('.').to_ascii_lowercase();
-    lower == "go.microsoft.com"
-        || lower == "microsoft.com"
-        || lower.ends_with(".microsoft.com")
-        || lower.ends_with(".msedge.net")
-        || lower.ends_with(".msecnd.net")
-        || lower.ends_with(".visualstudio.com")
+struct WinHttpHandle(*mut std::ffi::c_void);
+
+#[cfg(windows)]
+impl Drop for WinHttpHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: Handle came from WinHttpOpen / WinHttpConnect / WinHttpOpenRequest.
+            unsafe {
+                let _ = crate::win_dyn::winhttp::winhttp_close_handle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn query_winhttp_location(request: *mut std::ffi::c_void) -> InstallerResult<String> {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_INSUFFICIENT_BUFFER};
+    use windows_sys::Win32::Networking::WinHttp::WINHTTP_QUERY_LOCATION;
+
+    let mut needed = 0u32;
+    // SAFETY: Probing UTF-16 byte length of the `Location` response header.
+    let ok_probe = unsafe {
+        crate::win_dyn::winhttp::winhttp_query_headers(
+            request,
+            WINHTTP_QUERY_LOCATION,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            &mut needed,
+            std::ptr::null_mut(),
+        )
+        .map_err(InstallerError::system)?
+    };
+    if ok_probe == 0 {
+        let err = unsafe { GetLastError() };
+        if err != ERROR_INSUFFICIENT_BUFFER || needed == 0 || needed > 16 * 1024 {
+            return Err(InstallerError::system(format!(
+                "Redirect response missing valid Location header (Win32 error {err})"
+            )));
+        }
+    }
+    let mut buf = vec![0u16; (needed as usize / 2) + 1];
+    let ok = unsafe {
+        crate::win_dyn::winhttp::winhttp_query_headers(
+            request,
+            WINHTTP_QUERY_LOCATION,
+            std::ptr::null(),
+            buf.as_mut_ptr().cast(),
+            &mut needed,
+            std::ptr::null_mut(),
+        )
+        .map_err(InstallerError::system)?
+    };
+    if ok == 0 {
+        return Err(InstallerError::system(
+            "Failed reading redirect Location header from WinHTTP",
+        ));
+    }
+    let chars = (needed as usize) / std::mem::size_of::<u16>();
+    let slice = &buf[..chars.min(buf.len())];
+    let nul_pos = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+    Ok(String::from_utf16_lossy(&slice[..nul_pos]))
+}
+
+#[cfg(windows)]
+fn download_with_winhttp(
+    url: &str,
+    dest_file: &mut std::fs::File,
+    max_bytes: u64,
+) -> InstallerResult<()> {
+    use std::io::Write;
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::Networking::WinHttp::{
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE,
+        WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3,
+        WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_SECURE_PROTOCOLS,
+        WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_FLAG_NUMBER64,
+        WINHTTP_QUERY_STATUS_CODE,
+    };
+
+    let agent_w = to_wide_null("LocOps-Setup/1.0");
+    // SAFETY: Opening WinHTTP session dynamically via System32 `winhttp.dll`.
+    let session_raw = unsafe {
+        crate::win_dyn::winhttp::winhttp_open(
+            agent_w.as_ptr(),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        )
+        .map_err(InstallerError::system)?
+    };
+    if session_raw.is_null() {
+        let err = unsafe { GetLastError() };
+        return Err(InstallerError::system(format!(
+            "WinHttpOpen failed for WebView2 Bootstrapper (code {err})"
+        )));
+    }
+    let session = WinHttpHandle(session_raw);
+
+    let tls_pref = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+    let ok_tls = unsafe {
+        crate::win_dyn::winhttp::winhttp_set_option(
+            session.0,
+            WINHTTP_OPTION_SECURE_PROTOCOLS,
+            (&raw const tls_pref).cast(),
+            std::mem::size_of::<u32>() as u32,
+        )
+        .map_err(InstallerError::system)?
+    };
+    if ok_tls == 0 {
+        // Older Windows 10 builds without TLS 1.3 flag support fall back to strict TLS 1.2.
+        let tls12 = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+        unsafe {
+            let _ = crate::win_dyn::winhttp::winhttp_set_option(
+                session.0,
+                WINHTTP_OPTION_SECURE_PROTOCOLS,
+                (&raw const tls12).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+    unsafe {
+        let _ = crate::win_dyn::winhttp::winhttp_set_timeouts(
+            session.0, 15_000, 15_000, 30_000, 90_000,
+        );
+    }
+
+    let mut current_url = url.to_string();
+    for hop in 0..=5 {
+        let (host, port, path) = parse_https_url(&current_url)?;
+        if !is_allowed_microsoft_redirect_host(&host) {
+            return Err(InstallerError::validation(format!(
+                "Refusing redirect to non-Microsoft host '{host}' for WebView2 Bootstrapper"
+            )));
+        }
+
+        let host_w = to_wide_null(&host);
+        let connect_raw = unsafe {
+            crate::win_dyn::winhttp::winhttp_connect(session.0, host_w.as_ptr(), port, 0)
+                .map_err(InstallerError::system)?
+        };
+        if connect_raw.is_null() {
+            let err = unsafe { GetLastError() };
+            return Err(InstallerError::system(format!(
+                "Failed connecting to '{host}' (WinHTTP error {err})"
+            )));
+        }
+        let connect = WinHttpHandle(connect_raw);
+
+        let verb_w = to_wide_null("GET");
+        let path_w = to_wide_null(&path);
+        let request_raw = unsafe {
+            crate::win_dyn::winhttp::winhttp_open_request(
+                connect.0,
+                verb_w.as_ptr(),
+                path_w.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                WINHTTP_FLAG_SECURE,
+            )
+            .map_err(InstallerError::system)?
+        };
+        if request_raw.is_null() {
+            let err = unsafe { GetLastError() };
+            return Err(InstallerError::system(format!(
+                "WinHttpOpenRequest failed for '{host}' (WinHTTP error {err})"
+            )));
+        }
+        let request = WinHttpHandle(request_raw);
+
+        let disable_redirects = WINHTTP_DISABLE_REDIRECTS;
+        let ok_noredir = unsafe {
+            crate::win_dyn::winhttp::winhttp_set_option(
+                request.0,
+                WINHTTP_OPTION_DISABLE_FEATURE,
+                (&raw const disable_redirects).cast(),
+                std::mem::size_of::<u32>() as u32,
+            )
+            .map_err(InstallerError::system)?
+        };
+        if ok_noredir == 0 {
+            let err = unsafe { GetLastError() };
+            return Err(InstallerError::system(format!(
+                "Failed enforcing manual WinHTTP redirect policy (code {err})"
+            )));
+        }
+
+        let ok_send = unsafe {
+            crate::win_dyn::winhttp::winhttp_send_request(
+                request.0,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                0,
+                0,
+            )
+            .map_err(InstallerError::system)?
+        };
+        if ok_send == 0 {
+            let err = unsafe { GetLastError() };
+            return Err(InstallerError::system(format!(
+                "Failed sending WebView2 Bootstrapper request (WinHTTP error {err})"
+            )));
+        }
+
+        let ok_recv = unsafe {
+            crate::win_dyn::winhttp::winhttp_receive_response(request.0, std::ptr::null_mut())
+                .map_err(InstallerError::system)?
+        };
+        if ok_recv == 0 {
+            let err = unsafe { GetLastError() };
+            return Err(InstallerError::system(format!(
+                "Failed receiving WebView2 Bootstrapper response (WinHTTP error {err})"
+            )));
+        }
+
+        let mut status_code: u32 = 0;
+        let mut status_len = std::mem::size_of::<u32>() as u32;
+        let ok_status = unsafe {
+            crate::win_dyn::winhttp::winhttp_query_headers(
+                request.0,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                std::ptr::null(),
+                (&raw mut status_code).cast(),
+                &mut status_len,
+                std::ptr::null_mut(),
+            )
+            .map_err(InstallerError::system)?
+        };
+        if ok_status == 0 {
+            return Err(InstallerError::system(
+                "Failed reading HTTP status code for WebView2 Bootstrapper",
+            ));
+        }
+
+        if matches!(status_code, 301 | 302 | 303 | 307 | 308) {
+            if hop >= 5 {
+                return Err(InstallerError::system(
+                    "Too many redirects downloading WebView2 Bootstrapper",
+                ));
+            }
+            let location = query_winhttp_location(request.0)?;
+            current_url = resolve_redirect_url(&host, port, &location)?;
+            continue;
+        }
+
+        if status_code != 200 {
+            return Err(InstallerError::system(format!(
+                "WebView2 Bootstrapper download returned HTTP status {status_code}"
+            )));
+        }
+
+        let mut content_len: u64 = 0;
+        let mut cl_size = std::mem::size_of::<u64>() as u32;
+        let has_cl = unsafe {
+            crate::win_dyn::winhttp::winhttp_query_headers(
+                request.0,
+                WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER64,
+                std::ptr::null(),
+                (&raw mut content_len).cast(),
+                &mut cl_size,
+                std::ptr::null_mut(),
+            )
+            .unwrap_or(0)
+        };
+        if has_cl != 0 && content_len > max_bytes {
+            return Err(InstallerError::integrity(
+                "WebView2 Bootstrapper exceeds safety size limit",
+            ));
+        }
+
+        let mut total = 0u64;
+        let mut buf = [0u8; 32 * 1024];
+        loop {
+            let mut read_len = 0u32;
+            let ok_read = unsafe {
+                crate::win_dyn::winhttp::winhttp_read_data(
+                    request.0,
+                    buf.as_mut_ptr().cast(),
+                    buf.len() as u32,
+                    &mut read_len,
+                )
+                .map_err(InstallerError::system)?
+            };
+            if ok_read == 0 {
+                let err = unsafe { GetLastError() };
+                return Err(InstallerError::io(format!(
+                    "Failed reading WebView2 stream (WinHTTP error {err})"
+                )));
+            }
+            if read_len == 0 {
+                break;
+            }
+            total = total.saturating_add(read_len as u64);
+            if total > max_bytes {
+                return Err(InstallerError::integrity(
+                    "WebView2 Bootstrapper download exceeded maximum size",
+                ));
+            }
+            dest_file
+                .write_all(&buf[..read_len as usize])
+                .map_err(|e| {
+                    InstallerError::io(format!("Failed writing WebView2 installer: {e}"))
+                })?;
+        }
+        dest_file
+            .flush()
+            .map_err(|e| InstallerError::io(format!("Failed flushing WebView2 installer: {e}")))?;
+        return Ok(());
+    }
+
+    Err(InstallerError::system(
+        "Too many redirects downloading WebView2 Bootstrapper",
+    ))
+}
+
+#[cfg(windows)]
+fn create_exclusive_bootstrapper_file(path: &std::path::Path) -> InstallerResult<std::fs::File> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::{GetLastError, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
+    crate::validation::ensure_no_reparse_points(path)?;
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: Exclusive `CREATE_NEW` file creation with reparse-point bypass protection.
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            std::ptr::null(),
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        let err = unsafe { GetLastError() };
+        return Err(InstallerError::io(format!(
+            "Failed creating WebView2 installer '{}' (Win32 error {err})",
+            path.display()
+        )));
+    }
+    // SAFETY: `handle` is an owned valid Win32 file handle.
+    Ok(unsafe { std::fs::File::from_raw_handle(handle.cast()) })
+}
+
+#[cfg(windows)]
+fn open_shared_read_lock(path: &std::path::Path) -> InstallerResult<std::fs::File> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::{GetLastError, GENERIC_READ, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, OPEN_EXISTING,
+    };
+
+    crate::validation::ensure_no_reparse_points(path)?;
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: Opens existing regular file read-only without `FILE_SHARE_WRITE` or
+    // `FILE_SHARE_DELETE`, allowing `WinVerifyTrust` and `CreateProcessW` while blocking tampering.
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        let err = unsafe { GetLastError() };
+        return Err(InstallerError::io(format!(
+            "Failed locking WebView2 installer '{}' for verification (Win32 error {err})",
+            path.display()
+        )));
+    }
+    // SAFETY: `handle` is an owned valid Win32 file handle.
+    Ok(unsafe { std::fs::File::from_raw_handle(handle.cast()) })
 }
 
 #[cfg(windows)]
 fn download_and_run_bootstrapper() -> InstallerResult<()> {
-    use std::io::{Read, Write};
+    use std::os::windows::io::AsRawHandle;
     use std::process::Command;
-    use std::time::Duration;
 
     const WEBVIEW2_BOOTSTRAPPER_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
     const MAX_BOOTSTRAPPER_BYTES: u64 = 16 * 1024 * 1024;
 
-    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= 5 {
-            return attempt.error("Too many redirects downloading WebView2 Bootstrapper");
-        }
-        if attempt.url().scheme() != "https" {
-            return attempt.error("Refusing non-HTTPS redirect for WebView2 Bootstrapper");
-        }
-        let host = attempt.url().host_str().unwrap_or("").to_string();
-        if !is_allowed_microsoft_redirect_host(&host) {
-            return attempt.error(format!(
-                "Refusing redirect to non-Microsoft host '{host}' for WebView2 Bootstrapper"
-            ));
-        }
-        attempt.follow()
-    });
-
-    let client = reqwest::blocking::Client::builder()
-        .https_only(true)
-        .redirect(redirect_policy)
-        .timeout(Duration::from_secs(90))
-        .build()
-        .map_err(|e| {
-            crate::error::InstallerError::system(format!("HTTP client init failed: {e}"))
-        })?;
-
-    let mut resp = client
-        .get(WEBVIEW2_BOOTSTRAPPER_URL)
-        .send()
-        .map_err(|e| {
-            crate::error::InstallerError::system(format!(
-                "Failed downloading WebView2 Bootstrapper: {e}"
-            ))
-        })?
-        .error_for_status()
-        .map_err(|e| {
-            crate::error::InstallerError::system(format!(
-                "WebView2 Bootstrapper download returned error status: {e}"
-            ))
-        })?;
-
-    if let Some(len) = resp.content_length() {
-        if len > MAX_BOOTSTRAPPER_BYTES {
-            return Err(crate::error::InstallerError::integrity(
-                "WebView2 Bootstrapper exceeds safety size limit",
-            ));
-        }
-    }
-
-    let temp_dir = tempfile::Builder::new()
-        .prefix("locops-wv2-boot-")
-        .tempdir()
-        .map_err(|e| crate::error::InstallerError::io(format!("Failed creating temp dir: {e}")))?;
+    let temp_dir = crate::elevation::create_restricted_temp_dir("locops-wv2-boot-")?;
     let installer_path = temp_dir.path().join("MicrosoftEdgeWebview2Setup.exe");
 
     {
-        let mut out = std::fs::File::create(&installer_path).map_err(|e| {
-            crate::error::InstallerError::io(format!("Failed creating WebView2 installer: {e}"))
-        })?;
-        let mut total = 0u64;
-        let mut buf = [0u8; 32 * 1024];
-        loop {
-            let n = resp.read(&mut buf).map_err(|e| {
-                crate::error::InstallerError::io(format!("Failed reading WebView2 stream: {e}"))
-            })?;
-            if n == 0 {
-                break;
-            }
-            total += n as u64;
-            if total > MAX_BOOTSTRAPPER_BYTES {
-                return Err(crate::error::InstallerError::integrity(
-                    "WebView2 Bootstrapper download exceeded maximum size",
-                ));
-            }
-            out.write_all(&buf[..n]).map_err(|e| {
-                crate::error::InstallerError::io(format!("Failed writing WebView2 installer: {e}"))
-            })?;
-        }
-        out.flush().map_err(|e| {
-            crate::error::InstallerError::io(format!("Failed flushing WebView2 installer: {e}"))
-        })?;
+        let mut out = create_exclusive_bootstrapper_file(&installer_path)?;
+        download_with_winhttp(WEBVIEW2_BOOTSTRAPPER_URL, &mut out, MAX_BOOTSTRAPPER_BYTES)?;
     }
 
-    verify_authenticode_signature(&installer_path)?;
+    // Reopen read-only with `FILE_SHARE_READ` only (no write/delete sharing) and hold across
+    // both Authenticode + Microsoft Root verification and execution so the verified binary cannot
+    // be replaced in place before/during `CreateProcessW`.
+    let read_lock = open_shared_read_lock(&installer_path)?;
+    verify_authenticode_signature(&installer_path, read_lock.as_raw_handle())?;
 
     let status = Command::new(&installer_path)
         .args(["/silent", "/install"])
         .status()
         .map_err(|e| {
-            crate::error::InstallerError::system(format!(
-                "Failed launching WebView2 Bootstrapper: {e}"
-            ))
+            InstallerError::system(format!("Failed launching WebView2 Bootstrapper: {e}"))
         })?;
+    drop(read_lock);
 
     if !status.success() {
-        return Err(crate::error::InstallerError::system(format!(
+        return Err(InstallerError::system(format!(
             "WebView2 Bootstrapper exited with status {status}"
         )));
     }
@@ -256,19 +669,22 @@ fn download_and_run_bootstrapper() -> InstallerResult<()> {
 }
 
 #[cfg(windows)]
-fn verify_authenticode_signature(exe_path: &std::path::Path) -> InstallerResult<()> {
+pub(crate) fn verify_authenticode_signature(
+    exe_path: &std::path::Path,
+    file_handle: std::os::windows::io::RawHandle,
+) -> InstallerResult<()> {
     use std::ffi::c_void;
     use windows_sys::core::GUID;
-    use windows_sys::Win32::Foundation::HWND;
-
-    const WTD_UI_NONE: u32 = 2;
-    const WTD_REVOKE_WHOLECHAIN: u32 = 1;
-    const WTD_CHOICE_FILE: u32 = 1;
-    const WTD_STATEACTION_VERIFY: u32 = 1;
-    const WTD_STATEACTION_CLOSE: u32 = 2;
-    const WTD_SAFER_FLAG: u32 = 0x0100;
-    const WTD_USE_DEFAULT_OSVER_CHECK: u32 = 0x0400;
-    const INVALID_HANDLE_VALUE: isize = -1;
+    use windows_sys::Win32::Foundation::{HWND, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Security::Cryptography::{
+        CERT_CHAIN_POLICY_MICROSOFT_ROOT, CERT_CHAIN_POLICY_PARA, CERT_CHAIN_POLICY_STATUS,
+        CERT_NAME_SIMPLE_DISPLAY_TYPE,
+    };
+    use windows_sys::Win32::Security::WinTrust::{
+        WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO, WTD_CHOICE_FILE, WTD_REVOKE_WHOLECHAIN,
+        WTD_SAFER_FLAG, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
+        WTD_USE_DEFAULT_OSVER_CHECK,
+    };
 
     const WINTRUST_ACTION_GENERIC_VERIFY_V2: GUID = GUID {
         data1: 0x00AA_C56B,
@@ -277,88 +693,222 @@ fn verify_authenticode_signature(exe_path: &std::path::Path) -> InstallerResult<
         data4: [0x8C, 0xC2, 0x00, 0xC0, 0x4F, 0xC2, 0x95, 0xEE],
     };
 
-    #[repr(C)]
-    struct WintrustFileInfo {
-        cb_struct: u32,
-        pcwsz_file_path: *const u16,
-        h_file: *mut c_void,
-        pg_known_subject: *mut GUID,
+    struct WvtStateGuard {
+        action_guid: GUID,
+        wvt: WINTRUST_DATA,
     }
 
-    #[repr(C)]
-    struct WintrustData {
-        cb_struct: u32,
-        p_policy_callback_data: *mut c_void,
-        p_sip_client_data: *mut c_void,
-        dw_ui_choice: u32,
-        fdw_revocation_checks: u32,
-        dw_union_choice: u32,
-        p_file: *mut WintrustFileInfo,
-        dw_state_action: u32,
-        h_wvt_state_data: *mut c_void,
-        pwsz_url_reference: *mut u16,
-        dw_prov_flags: u32,
-        dw_ui_context: u32,
-        p_signature_settings: *mut c_void,
-    }
-
-    #[link(name = "wintrust")]
-    extern "system" {
-        fn WinVerifyTrust(hwnd: HWND, pg_action_id: *mut GUID, p_wvt_data: *mut c_void) -> i32;
+    impl Drop for WvtStateGuard {
+        fn drop(&mut self) {
+            self.wvt.dwStateAction = WTD_STATEACTION_CLOSE;
+            // SAFETY: Releases WinVerifyTrust state handle allocated during `WTD_STATEACTION_VERIFY`.
+            unsafe {
+                let _ = crate::win_dyn::wintrust::win_verify_trust(
+                    INVALID_HANDLE_VALUE as HWND,
+                    &raw mut self.action_guid,
+                    (&raw mut self.wvt).cast::<c_void>(),
+                );
+            }
+        }
     }
 
     let wide_path = to_wide_null(&exe_path.to_string_lossy());
-    let mut file_info = WintrustFileInfo {
-        cb_struct: std::mem::size_of::<WintrustFileInfo>() as u32,
-        pcwsz_file_path: wide_path.as_ptr(),
-        h_file: std::ptr::null_mut(),
-        pg_known_subject: std::ptr::null_mut(),
+    let mut file_info = WINTRUST_FILE_INFO {
+        cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: wide_path.as_ptr(),
+        hFile: file_handle.cast(),
+        pgKnownSubject: std::ptr::null_mut(),
     };
 
-    let mut action_guid = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-    let mut wvt = WintrustData {
-        cb_struct: std::mem::size_of::<WintrustData>() as u32,
-        p_policy_callback_data: std::ptr::null_mut(),
-        p_sip_client_data: std::ptr::null_mut(),
-        dw_ui_choice: WTD_UI_NONE,
-        fdw_revocation_checks: WTD_REVOKE_WHOLECHAIN,
-        dw_union_choice: WTD_CHOICE_FILE,
-        p_file: &raw mut file_info,
-        dw_state_action: WTD_STATEACTION_VERIFY,
-        h_wvt_state_data: std::ptr::null_mut(),
-        pwsz_url_reference: std::ptr::null_mut(),
-        dw_prov_flags: WTD_SAFER_FLAG | WTD_USE_DEFAULT_OSVER_CHECK,
-        dw_ui_context: 0,
-        p_signature_settings: std::ptr::null_mut(),
+    let mut guard = WvtStateGuard {
+        action_guid: WINTRUST_ACTION_GENERIC_VERIFY_V2,
+        wvt: WINTRUST_DATA {
+            cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
+            pPolicyCallbackData: std::ptr::null_mut(),
+            pSIPClientData: std::ptr::null_mut(),
+            dwUIChoice: WTD_UI_NONE,
+            fdwRevocationChecks: WTD_REVOKE_WHOLECHAIN,
+            dwUnionChoice: WTD_CHOICE_FILE,
+            Anonymous: WINTRUST_DATA_0 {
+                pFile: &raw mut file_info,
+            },
+            dwStateAction: WTD_STATEACTION_VERIFY,
+            hWVTStateData: std::ptr::null_mut(),
+            pwszURLReference: std::ptr::null_mut(),
+            dwProvFlags: WTD_SAFER_FLAG | WTD_USE_DEFAULT_OSVER_CHECK,
+            dwUIContext: 0,
+            pSignatureSettings: std::ptr::null_mut(),
+        },
     };
 
-    // SAFETY: Standard Win32 `WinVerifyTrust` invocation followed by `WTD_STATEACTION_CLOSE`.
+    // SAFETY: Standard Win32 `WinVerifyTrust` invoked dynamically via System32 `wintrust.dll`.
     let status = unsafe {
-        WinVerifyTrust(
+        crate::win_dyn::wintrust::win_verify_trust(
             INVALID_HANDLE_VALUE as HWND,
-            &raw mut action_guid,
-            (&raw mut wvt).cast::<c_void>(),
+            &raw mut guard.action_guid,
+            (&raw mut guard.wvt).cast::<c_void>(),
         )
+        .map_err(InstallerError::system)?
     };
-    wvt.dw_state_action = WTD_STATEACTION_CLOSE;
-    unsafe {
-        let _ = WinVerifyTrust(
-            INVALID_HANDLE_VALUE as HWND,
-            &raw mut action_guid,
-            (&raw mut wvt).cast::<c_void>(),
-        );
-    }
-
     if status != 0 {
-        return Err(crate::error::InstallerError::integrity(format!(
+        return Err(InstallerError::integrity(format!(
             "Downloaded WebView2 Bootstrapper failed Authenticode signature verification (0x{:08X})",
             status as u32
         )));
     }
+
+    // Verify Microsoft Root chain policy and Microsoft signer identity while state handle is open.
+    let prov_data = unsafe {
+        crate::win_dyn::wintrust::wt_helper_prov_data_from_state_data(guard.wvt.hWVTStateData)
+            .map_err(InstallerError::system)?
+    };
+    if prov_data.is_null() {
+        return Err(InstallerError::integrity(
+            "WebView2 Authenticode state data was empty",
+        ));
+    }
+    let prov_sgnr = unsafe {
+        crate::win_dyn::wintrust::wt_helper_get_prov_signer_from_chain(prov_data, 0, 0, 0)
+            .map_err(InstallerError::system)?
+    };
+    if prov_sgnr.is_null() || unsafe { (*prov_sgnr).pChainContext.is_null() } {
+        return Err(InstallerError::integrity(
+            "WebView2 Authenticode signature is missing signer certificate chain",
+        ));
+    }
+
+    let policy_para = CERT_CHAIN_POLICY_PARA {
+        cbSize: std::mem::size_of::<CERT_CHAIN_POLICY_PARA>() as u32,
+        dwFlags: 0,
+        pvExtraPolicyPara: std::ptr::null_mut(),
+    };
+    let mut policy_status = CERT_CHAIN_POLICY_STATUS {
+        cbSize: std::mem::size_of::<CERT_CHAIN_POLICY_STATUS>() as u32,
+        dwError: 0,
+        lChainIndex: 0,
+        lElementIndex: 0,
+        pvExtraPolicyStatus: std::ptr::null_mut(),
+    };
+    let policy_ok = unsafe {
+        crate::win_dyn::crypt32::cert_verify_certificate_chain_policy(
+            CERT_CHAIN_POLICY_MICROSOFT_ROOT,
+            (*prov_sgnr).pChainContext,
+            &raw const policy_para,
+            &raw mut policy_status,
+        )
+        .map_err(InstallerError::system)?
+    };
+    if policy_ok == 0 || policy_status.dwError != 0 {
+        return Err(InstallerError::integrity(format!(
+            "WebView2 Bootstrapper certificate chain is not anchored to Microsoft Root (0x{:08X})",
+            policy_status.dwError
+        )));
+    }
+
+    let prov_cert = unsafe {
+        crate::win_dyn::wintrust::wt_helper_get_prov_cert_from_chain(prov_sgnr, 0)
+            .map_err(InstallerError::system)?
+    };
+    if prov_cert.is_null() || unsafe { (*prov_cert).pCert.is_null() } {
+        return Err(InstallerError::integrity(
+            "WebView2 Authenticode signer certificate context was missing",
+        ));
+    }
+    let mut signer_buf = [0u16; 256];
+    let chars = unsafe {
+        crate::win_dyn::crypt32::cert_get_name_string_w(
+            (*prov_cert).pCert,
+            CERT_NAME_SIMPLE_DISPLAY_TYPE,
+            0,
+            std::ptr::null(),
+            signer_buf.as_mut_ptr(),
+            signer_buf.len() as u32,
+        )
+    };
+    if chars <= 1 {
+        return Err(InstallerError::integrity(
+            "Failed reading WebView2 Authenticode signer subject name",
+        ));
+    }
+    let signer_name = String::from_utf16_lossy(&signer_buf[..(chars as usize - 1)]);
+    if !signer_name.contains("Microsoft Corporation") && !signer_name.contains("Microsoft Windows")
+    {
+        return Err(InstallerError::integrity(format!(
+            "Unexpected WebView2 Bootstrapper publisher '{signer_name}'"
+        )));
+    }
+
     Ok(())
 }
 
 #[cfg(windows)]
 fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redirect_host_allowlist_accepts_microsoft_cdn_and_rejects_deprecated_or_third_party() {
+        assert!(is_allowed_microsoft_redirect_host("go.microsoft.com"));
+        assert!(is_allowed_microsoft_redirect_host("GO.MICROSOFT.COM."));
+        assert!(is_allowed_microsoft_redirect_host(
+            "msedge.sf.dl.delivery.mp.microsoft.com"
+        ));
+        assert!(is_allowed_microsoft_redirect_host("download.msedge.net"));
+
+        assert!(!is_allowed_microsoft_redirect_host("evil.msecnd.net"));
+        assert!(!is_allowed_microsoft_redirect_host(
+            "attacker.visualstudio.com"
+        ));
+        assert!(!is_allowed_microsoft_redirect_host(
+            "microsoft.com.evil.com"
+        ));
+        assert!(!is_allowed_microsoft_redirect_host("evil.com"));
+        assert!(!is_allowed_microsoft_redirect_host(""));
+    }
+
+    #[test]
+    fn https_url_parser_and_redirect_resolver_reject_insecure_and_malformed_inputs() {
+        assert_eq!(
+            parse_https_url("https://go.microsoft.com/fwlink/p/?LinkId=2124703").unwrap(),
+            (
+                "go.microsoft.com".to_string(),
+                443,
+                "/fwlink/p/?LinkId=2124703".to_string()
+            )
+        );
+        assert!(parse_https_url("http://go.microsoft.com/fwlink").is_err());
+        assert!(parse_https_url("https://user:pass@go.microsoft.com/x").is_err());
+        assert!(parse_https_url("https://").is_err());
+
+        assert!(
+            resolve_redirect_url("go.microsoft.com", 443, "http://go.microsoft.com/a").is_err()
+        );
+        assert!(resolve_redirect_url("go.microsoft.com", 443, "ftp://example.com/a").is_err());
+        assert_eq!(
+            resolve_redirect_url("go.microsoft.com", 443, "/fwlink/next").unwrap(),
+            "https://go.microsoft.com/fwlink/next"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verify_authenticode_rejects_unsigned_pe_via_dynamic_wintrust() {
+        use std::io::Write;
+        use std::os::windows::io::AsRawHandle;
+
+        let dir = crate::elevation::create_restricted_temp_dir("locops-wv2-test-").unwrap();
+        let dummy = dir.path().join("unsigned.exe");
+        {
+            let mut f = create_exclusive_bootstrapper_file(&dummy).unwrap();
+            f.write_all(b"MZunsigned-dummy-executable").unwrap();
+            f.flush().unwrap();
+        }
+        let read_lock = open_shared_read_lock(&dummy).unwrap();
+        let err = verify_authenticode_signature(&dummy, read_lock.as_raw_handle()).unwrap_err();
+        assert_eq!(err.code, crate::error::InstallerErrorCode::Integrity);
+    }
 }
