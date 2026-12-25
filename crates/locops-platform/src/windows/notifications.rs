@@ -3,14 +3,11 @@
 //! Ensures both portable builds (`dist-bin/locops-desktop.exe`) and future installed builds register
 //! cleanly with Windows Action Center without conflicting shortcuts or overwriting an installed instance.
 
-use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 
-use windows::core::{GUID, PCWSTR, PWSTR};
+use windows::core::{GUID, PCWSTR};
 use windows::Win32::Foundation::{MAX_PATH, PROPERTYKEY};
-use windows::Win32::System::Com::StructuredStorage::{
-    PropVariantClear, PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
-};
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, STGM_READ,
@@ -142,10 +139,10 @@ fn read_shortcut_aumid(shortcut_path: &Path) -> Option<String> {
         persist.Load(PCWSTR(wide_path.as_ptr()), STGM_READ).ok()?;
     }
     let props: IPropertyStore = windows::core::Interface::cast(&link).ok()?;
-    // SAFETY: `PKEY_APP_USER_MODEL_ID` is a static COM property key; `GetValue` initializes `PROPVARIANT` cleared below.
-    let mut val = unsafe { props.GetValue(&PKEY_APP_USER_MODEL_ID).ok()? };
+    // SAFETY: `PKEY_APP_USER_MODEL_ID` is a static COM property key; `GetValue` initializes `PROPVARIANT` cleared on drop.
+    let val = unsafe { props.GetValue(&PKEY_APP_USER_MODEL_ID).ok()? };
     // SAFETY: Reading the initialized `PROPVARIANT` union only when `vt == VT_LPWSTR` and checking for null before decoding.
-    let result = unsafe {
+    unsafe {
         if val.Anonymous.Anonymous.vt == VT_LPWSTR {
             let pwstr = val.Anonymous.Anonymous.Anonymous.pwszVal;
             if pwstr.is_null() {
@@ -160,14 +157,15 @@ fn read_shortcut_aumid(shortcut_path: &Path) -> Option<String> {
                 }
             }
         } else {
-            None
+            let fallback = val.to_string();
+            let trimmed = fallback.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
         }
-    };
-    // SAFETY: `val` was populated by COM `IPropertyStore::GetValue` and must be cleared once.
-    unsafe {
-        let _ = PropVariantClear(&mut val);
     }
-    result
 }
 
 fn read_shortcut_icon_location(shortcut_path: &Path) -> Option<(PathBuf, i32)> {
@@ -259,20 +257,7 @@ fn write_start_menu_shortcut(
 
         let props: IPropertyStore = windows::core::Interface::cast(&link)
             .map_err(|e| format!("Cast ShellLink -> IPropertyStore failed: {e}"))?;
-        let mut aumid_w = to_wide_null(aumid);
-        let pv = PROPVARIANT {
-            Anonymous: PROPVARIANT_0 {
-                Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
-                    vt: VT_LPWSTR,
-                    wReserved1: 0,
-                    wReserved2: 0,
-                    wReserved3: 0,
-                    Anonymous: PROPVARIANT_0_0_0 {
-                        pwszVal: PWSTR(aumid_w.as_mut_ptr()),
-                    },
-                }),
-            },
-        };
+        let pv = PROPVARIANT::from(aumid);
         props
             .SetValue(&PKEY_APP_USER_MODEL_ID, &pv)
             .map_err(|e| format!("IPropertyStore::SetValue(AUMID) failed: {e}"))?;
@@ -706,5 +691,22 @@ mod tests {
             iso_shortcut,
             Some(programs_dir.join("LocOps (Portable).lnk"))
         );
+    }
+
+    #[test]
+    fn test_write_and_read_start_menu_shortcut_aumid_does_not_corrupt_heap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shortcut_path = dir.path().join("Programs").join("LocOps (Portable).lnk");
+        let target_exe = std::env::current_exe().expect("current_exe");
+        let aumid = "com.locops.desktop.test.aumid";
+
+        write_start_menu_shortcut(&shortcut_path, &target_exe, aumid, "LocOps Test", None)
+            .expect("first write_start_menu_shortcut should succeed");
+        // Write a second time to catch any allocator/PROPVARIANT cleanup corruption across calls.
+        write_start_menu_shortcut(&shortcut_path, &target_exe, aumid, "LocOps Test", None)
+            .expect("second write_start_menu_shortcut should succeed");
+
+        assert!(shortcut_path.is_file());
+        assert_eq!(read_shortcut_aumid(&shortcut_path).as_deref(), Some(aumid));
     }
 }
