@@ -2,6 +2,7 @@ node_modules/
 dist/
 build/
 **/.svelte-kit/
+apps/web/src/lib/data/themes.generated.ts
 target/
 **/target/
 **/cargo-target/
