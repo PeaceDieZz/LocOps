@@ -5,7 +5,8 @@ use std::path::Path;
 use std::str::FromStr;
 
 use locops_core::domain::{
-    HelperError, HelperErrorCode, PrivilegedOperation, PrivilegedRequest, HELPER_PROTOCOL_VERSION,
+    FirewallAction, HelperError, HelperErrorCode, PrivilegedOperation, PrivilegedRequest,
+    RuleDirection, HELPER_PROTOCOL_VERSION,
 };
 
 /// Allowlisted service names permitted for administrative control.
@@ -125,7 +126,7 @@ impl RequestValidator {
                 }
 
                 self.validate_executable_path(binary_path)?;
-                self.validate_arguments(arguments)?;
+                self.validate_service_arguments(arguments)?;
 
                 Ok(())
             }
@@ -141,8 +142,8 @@ impl RequestValidator {
             PrivilegedOperation::FirewallApply {
                 rule_id,
                 display_name,
-                direction: _,
-                action: _,
+                direction,
+                action,
                 protocol: _,
                 port,
                 profile: _,
@@ -155,7 +156,14 @@ impl RequestValidator {
                         "Firewall rule cannot specify more than 4 profile entries",
                     ));
                 }
-                self.validate_firewall_rule_params(rule_id, display_name, *port, remote_ips)
+                self.validate_firewall_rule_params(
+                    rule_id,
+                    display_name,
+                    *direction,
+                    *action,
+                    *port,
+                    remote_ips,
+                )
             }
 
             PrivilegedOperation::FirewallApplyBatch { rules } => {
@@ -175,6 +183,8 @@ impl RequestValidator {
                     self.validate_firewall_rule_params(
                         &spec.rule_id,
                         &spec.display_name,
+                        spec.direction,
+                        spec.action,
                         spec.port,
                         &spec.remote_ips,
                     )?;
@@ -249,6 +259,8 @@ impl RequestValidator {
         &self,
         rule_id: &str,
         display_name: &str,
+        direction: RuleDirection,
+        action: FirewallAction,
         port: u16,
         remote_ips: &[String],
     ) -> Result<(), HelperError> {
@@ -268,6 +280,20 @@ impl RequestValidator {
             return Err(HelperError::new(
                 HelperErrorCode::InvalidArguments,
                 "Port 0 is invalid for firewall rules",
+            ));
+        }
+
+        if direction == RuleDirection::Inbound && action == FirewallAction::Allow && port == 2019 {
+            return Err(HelperError::new(
+                HelperErrorCode::DisallowedOperation,
+                "Opening Caddy Admin API port 2019 inbound is forbidden",
+            ));
+        }
+
+        if remote_ips.len() > 64 {
+            return Err(HelperError::new(
+                HelperErrorCode::InvalidArguments,
+                "Firewall rule cannot specify more than 64 remote IP/CIDR entries",
             ));
         }
 
@@ -385,17 +411,31 @@ impl RequestValidator {
             }
             let normalized = path_str.replace('/', "\\");
             let mut allowed_prefixes = vec![
-                "c:\\program files\\".to_string(),
-                "c:\\program files (x86)\\".to_string(),
-                "c:\\programdata\\chocolatey\\".to_string(),
-                "c:\\windows\\system32\\".to_string(),
-            ];
-            for env_key in ["ProgramFiles", "ProgramFiles(x86)"] {
-                if let Ok(val) = std::env::var(env_key) {
-                    let mut p = val.trim_end_matches(['\\', '/']).to_lowercase();
+                {
+                    let mut p = crate::windows::security::known_program_files_dir()
+                        .to_string_lossy()
+                        .trim_end_matches(['\\', '/'])
+                        .to_lowercase();
                     p.push('\\');
-                    allowed_prefixes.push(p);
-                }
+                    p
+                },
+                "c:\\programdata\\chocolatey\\".to_string(),
+                {
+                    let mut p = crate::windows::security::known_system32_dir()
+                        .to_string_lossy()
+                        .trim_end_matches(['\\', '/'])
+                        .to_lowercase();
+                    p.push('\\');
+                    p
+                },
+            ];
+            if let Some(pf86) = crate::windows::security::known_program_files_x86_dir() {
+                let mut p = pf86
+                    .to_string_lossy()
+                    .trim_end_matches(['\\', '/'])
+                    .to_lowercase();
+                p.push('\\');
+                allowed_prefixes.push(p);
             }
             if !allowed_prefixes
                 .iter()
@@ -441,6 +481,10 @@ impl RequestValidator {
             }
         }
 
+        #[cfg(target_os = "windows")]
+        crate::windows::security::ensure_no_reparse_points(path)
+            .map_err(|msg| HelperError::new(HelperErrorCode::InvalidArguments, msg))?;
+
         // Reject symlinks across all existing path ancestors as well as the binary itself
         for ancestor in path.ancestors() {
             if ancestor.as_os_str().is_empty() {
@@ -462,7 +506,135 @@ impl RequestValidator {
         Ok(())
     }
 
-    fn validate_arguments(&self, args: &[String]) -> Result<(), HelperError> {
+    fn validate_service_config_path(&self, path: &Path) -> Result<(), HelperError> {
+        if !path.is_absolute() {
+            return Err(HelperError::new(
+                HelperErrorCode::InvalidArguments,
+                format!(
+                    "Service --config path must be absolute: '{}'",
+                    path.display()
+                ),
+            ));
+        }
+        let raw_display = path.to_string_lossy();
+        if raw_display
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+            || raw_display.contains('"')
+        {
+            return Err(HelperError::new(
+                HelperErrorCode::InvalidArguments,
+                "Service --config path contains unsafe characters",
+            ));
+        }
+        let path_str = raw_display.to_lowercase();
+        if path_str.contains("..")
+            || path_str.contains("/tmp/")
+            || path_str.contains("\\tmp\\")
+            || path_str.contains("/var/tmp/")
+            || path_str.contains("\\temp\\")
+            || path_str.contains("\\appdata\\")
+            || path_str.contains("\\users\\")
+            || path_str.contains("/home/")
+        {
+            return Err(HelperError::new(
+                HelperErrorCode::InvalidArguments,
+                "Service --config path cannot reside in user/temporary directories or contain '..'",
+            ));
+        }
+
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let valid_name = file_name == "caddyfile"
+            || file_name.ends_with(".caddyfile")
+            || file_name.ends_with(".json");
+        if !valid_name {
+            return Err(HelperError::new(
+                HelperErrorCode::InvalidArguments,
+                format!("Service --config filename '{file_name}' must be Caddyfile, *.caddyfile, or *.json"),
+            ));
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            let normalized = path_str.replace('/', "\\");
+            let pf = format!(
+                "{}\\",
+                crate::windows::security::known_program_files_dir()
+                    .to_string_lossy()
+                    .trim_end_matches(['\\', '/'])
+                    .to_lowercase()
+            );
+            let pd = format!(
+                "{}\\locops\\",
+                crate::windows::security::known_program_data_dir()
+                    .to_string_lossy()
+                    .trim_end_matches(['\\', '/'])
+                    .to_lowercase()
+            );
+            let choco = "c:\\programdata\\chocolatey\\".to_string();
+            let mut allowed = vec![pf, pd, choco];
+            if let Some(pf86) = crate::windows::security::known_program_files_x86_dir() {
+                allowed.push(format!(
+                    "{}\\",
+                    pf86.to_string_lossy()
+                        .trim_end_matches(['\\', '/'])
+                        .to_lowercase()
+                ));
+            }
+            if !allowed.iter().any(|prefix| normalized.starts_with(prefix)) {
+                return Err(HelperError::new(
+                    HelperErrorCode::InvalidArguments,
+                    format!(
+                        "Windows service --config '{}' must reside in an allowlisted system directory",
+                        path.display()
+                    ),
+                ));
+            }
+            crate::windows::security::ensure_no_reparse_points(path)
+                .map_err(|msg| HelperError::new(HelperErrorCode::InvalidArguments, msg))?;
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            const UNIX_CONFIG_PREFIXES: &[&str] = &["/etc/caddy/", "/etc/locops/", "/opt/"];
+            if !UNIX_CONFIG_PREFIXES
+                .iter()
+                .any(|prefix| path_str.starts_with(prefix))
+            {
+                return Err(HelperError::new(
+                    HelperErrorCode::InvalidArguments,
+                    format!(
+                        "Service --config '{}' must reside in an allowlisted system directory",
+                        path.display()
+                    ),
+                ));
+            }
+            for ancestor in path.ancestors() {
+                if ancestor.as_os_str().is_empty() {
+                    continue;
+                }
+                if let Ok(meta) = std::fs::symlink_metadata(ancestor) {
+                    if meta.file_type().is_symlink() {
+                        return Err(HelperError::new(
+                            HelperErrorCode::InvalidArguments,
+                            format!(
+                                "Symlink path components are forbidden for service config ('{}')",
+                                ancestor.display()
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn validate_service_arguments(&self, args: &[String]) -> Result<(), HelperError> {
         #[cfg(target_os = "windows")]
         const FORBIDDEN_CHARS: &[char] = &[
             '|', '&', ';', '$', '>', '<', '`', '\n', '\r', '\0', '"', '\'', '%',
@@ -472,10 +644,10 @@ impl RequestValidator {
             '|', '&', ';', '$', '>', '<', '`', '\n', '\r', '\0', '"', '\'', '\\', '%',
         ];
 
-        if args.len() > 32 {
+        if args.is_empty() || args.len() > 8 {
             return Err(HelperError::new(
                 HelperErrorCode::InvalidArguments,
-                "Too many service arguments (maximum 32)",
+                "Service arguments must start with 'run' and contain 1..=8 tokens",
             ));
         }
 
@@ -502,6 +674,88 @@ impl RequestValidator {
                 ));
             }
         }
+
+        if args[0] != "run" {
+            return Err(HelperError::new(
+                HelperErrorCode::InvalidArguments,
+                format!(
+                    "Service subcommand must be 'run', got '{}' (arbitrary Caddy subcommands are forbidden)",
+                    args[0]
+                ),
+            ));
+        }
+
+        let mut seen_config = false;
+        let mut seen_adapter = false;
+        let mut seen_resume = false;
+        let mut i = 1;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--resume" => {
+                    if seen_resume {
+                        return Err(HelperError::new(
+                            HelperErrorCode::InvalidArguments,
+                            "Duplicate '--resume' flag",
+                        ));
+                    }
+                    seen_resume = true;
+                    i += 1;
+                }
+                "--config" => {
+                    if seen_config {
+                        return Err(HelperError::new(
+                            HelperErrorCode::InvalidArguments,
+                            "Duplicate '--config' flag",
+                        ));
+                    }
+                    let val = args.get(i + 1).ok_or_else(|| {
+                        HelperError::new(
+                            HelperErrorCode::InvalidArguments,
+                            "'--config' requires a managed configuration file path",
+                        )
+                    })?;
+                    self.validate_service_config_path(Path::new(val))?;
+                    seen_config = true;
+                    i += 2;
+                }
+                "--adapter" => {
+                    if seen_adapter {
+                        return Err(HelperError::new(
+                            HelperErrorCode::InvalidArguments,
+                            "Duplicate '--adapter' flag",
+                        ));
+                    }
+                    let val = args.get(i + 1).ok_or_else(|| {
+                        HelperError::new(
+                            HelperErrorCode::InvalidArguments,
+                            "'--adapter' requires 'caddyfile' or 'json'",
+                        )
+                    })?;
+                    if val != "caddyfile" && val != "json" {
+                        return Err(HelperError::new(
+                            HelperErrorCode::InvalidArguments,
+                            format!("Unsupported '--adapter' value '{val}'"),
+                        ));
+                    }
+                    seen_adapter = true;
+                    i += 2;
+                }
+                other => {
+                    return Err(HelperError::new(
+                        HelperErrorCode::InvalidArguments,
+                        format!("Disallowed Caddy service argument '{other}'"),
+                    ));
+                }
+            }
+        }
+
+        if !seen_config {
+            return Err(HelperError::new(
+                HelperErrorCode::InvalidArguments,
+                "Managed Caddy service requires '--config <path>'",
+            ));
+        }
+
         Ok(())
     }
 

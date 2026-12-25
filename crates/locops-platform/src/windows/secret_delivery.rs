@@ -1,27 +1,25 @@
-//! Windows privileged service secret delivery manager executing atomic delivery and DACL enforcement.
+//! Windows privileged service secret delivery manager executing atomic delivery and Win32 SDDL ACL enforcement.
 
-use std::fs::{self, File, OpenOptions};
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-fn create_icacls_command() -> Command {
-    let mut cmd = Command::new("icacls.exe");
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd
-}
 
 use locops_core::domain::helper::{DeliveredSecretSnapshot, HelperError, HelperErrorCode};
 use sha2::{Digest, Sha256};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
-/// Native Windows manager delivering credentials to isolated service directories with strict DACLs.
+use super::helper_adapter::is_current_process_elevated;
+use super::security::{
+    apply_protected_sddl, current_process_user_sid, ensure_no_reparse_points,
+    known_program_data_dir, lookup_account_sid_string, write_restricted_file_atomic,
+};
+use crate::helper::validator::ALLOWED_SERVICES;
+
+const ENV_MAP_FILENAME: &str = ".env-map.json";
+const MAX_SCRUB_CHUNK_BYTES: usize = 65_536;
+
+/// Native Windows manager delivering credentials to isolated service directories with strict Win32 DACLs.
 #[derive(Debug, Clone)]
 pub struct WindowsServiceSecretManager {
     base_dir: PathBuf,
@@ -34,12 +32,10 @@ impl Default for WindowsServiceSecretManager {
 }
 
 impl WindowsServiceSecretManager {
-    /// Creates a manager configured for standard Windows ProgramData storage.
+    /// Creates a manager configured for standard Windows ProgramData storage via `SHGetKnownFolderPath`.
     #[must_use]
     pub fn new() -> Self {
-        let program_data =
-            std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".to_string());
-        let base_dir = PathBuf::from(program_data)
+        let base_dir = known_program_data_dir()
             .join("LocOps")
             .join("service-secrets");
         Self { base_dir }
@@ -59,70 +55,245 @@ impl WindowsServiceSecretManager {
         format!("{:x}", hasher.finalize())
     }
 
-    /// Sets strict restricted Windows DACLs on the specified target file or directory via `icacls`.
-    fn apply_dacl(&self, path: &Path, service_name: &str) -> Result<(), HelperError> {
-        let path_str = path.to_string_lossy().to_string();
-
-        let username = std::env::var("USERNAME").unwrap_or_default();
-        let user_grant = if !username.is_empty() {
-            format!("{username}:(F)")
-        } else {
-            String::new()
-        };
-
-        // Step 1: Remove inheritance and grant SYSTEM, Administrators, and current user
-        let mut args = vec![
-            path_str.as_str(),
-            "/inheritance:r",
-            "/grant:r",
-            "SYSTEM:(F)",
-            "/grant",
-            "Administrators:(F)",
-        ];
-
-        if !user_grant.is_empty() {
-            args.push("/grant");
-            args.push(user_grant.as_str());
-        }
-
-        let output = create_icacls_command().args(&args).output().map_err(|e| {
-            HelperError::new(
-                HelperErrorCode::ExecutionFailed,
-                format!("Failed to invoke icacls.exe on '{path_str}': {e}"),
-            )
-        })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    fn validate_service_and_secret_id(
+        &self,
+        service_name: &str,
+        secret_id: &str,
+    ) -> Result<(), HelperError> {
+        if service_name != service_name.trim()
+            || !ALLOWED_SERVICES
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(service_name))
+        {
             return Err(HelperError::new(
-                HelperErrorCode::ExecutionFailed,
-                format!("icacls.exe failed on '{path_str}': {stderr}"),
+                HelperErrorCode::DisallowedOperation,
+                format!("Service '{service_name}' is not allowlisted for secret delivery"),
             ));
         }
 
-        // Step 2: Attempt to grant Read access to the specific NT SERVICE identity if applicable
-        if service_name == "caddy" || service_name == "locops-caddy" {
-            let svc_principal = format!("NT SERVICE\\{service_name}:(R)");
-            let _ = create_icacls_command()
-                .args([path_str.as_str(), "/grant", svc_principal.as_str()])
-                .output();
+        if secret_id.is_empty()
+            || secret_id.len() > 64
+            || !secret_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(HelperError::new(
+                HelperErrorCode::InvalidArguments,
+                format!("Invalid secret_id '{secret_id}'"),
+            ));
         }
 
         Ok(())
     }
 
-    fn scrub_and_remove_temp(path: &Path) {
-        if let Ok(meta) = fs::symlink_metadata(path) {
+    /// Builds locale-independent protected SDDL (`SYSTEM` + `Administrators`, optional virtual
+    /// `NT SERVICE\<svc>` Read-Only, and current user Full Control only during unprivileged tests).
+    fn build_service_sddl(
+        service_name: &str,
+        is_elevated: bool,
+    ) -> Result<(String, bool), HelperError> {
+        let mut sddl = String::from("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+        if !is_elevated {
+            let user_sid = current_process_user_sid().map_err(|e| {
+                HelperError::new(
+                    HelperErrorCode::ExecutionFailed,
+                    format!("Failed querying current user SID: {e}"),
+                )
+            })?;
+            sddl.push_str(&format!("(A;OICI;FA;;;{user_sid})"));
+        }
+
+        if service_name.eq_ignore_ascii_case("caddy")
+            || service_name.eq_ignore_ascii_case("locops-caddy")
+        {
+            let account = format!("NT SERVICE\\{service_name}");
+            if let Some(svc_sid) = lookup_account_sid_string(&account) {
+                sddl.push_str(&format!("(A;OICI;FR;;;{svc_sid})"));
+            }
+        }
+
+        Ok((sddl, is_elevated))
+    }
+
+    fn ensure_service_dir_secured(
+        &self,
+        service_name: &str,
+        create_if_missing: bool,
+    ) -> Result<(PathBuf, String, bool), HelperError> {
+        let service_dir = self.base_dir.join(service_name);
+        let (sddl, set_owner_admins) =
+            Self::build_service_sddl(service_name, is_current_process_elevated())?;
+
+        if service_dir.exists() {
+            ensure_no_reparse_points(&service_dir).map_err(|msg| {
+                HelperError::new(
+                    HelperErrorCode::InvalidArguments,
+                    format!(
+                        "Refusing reparse point/symlink in service secret directory '{}': {msg}",
+                        service_dir.display()
+                    ),
+                )
+            })?;
+        } else if create_if_missing {
+            ensure_no_reparse_points(&self.base_dir).map_err(|msg| {
+                HelperError::new(
+                    HelperErrorCode::InvalidArguments,
+                    format!(
+                        "Refusing reparse point/symlink in secret base directory '{}': {msg}",
+                        self.base_dir.display()
+                    ),
+                )
+            })?;
+            fs::create_dir_all(&service_dir).map_err(|e| {
+                HelperError::new(
+                    HelperErrorCode::ExecutionFailed,
+                    format!(
+                        "Failed to create service directory '{}': {e}",
+                        service_dir.display()
+                    ),
+                )
+            })?;
+        } else {
+            return Ok((service_dir, sddl, set_owner_admins));
+        }
+
+        apply_protected_sddl(&service_dir, &sddl, set_owner_admins).map_err(|msg| {
+            HelperError::new(
+                HelperErrorCode::ExecutionFailed,
+                format!(
+                    "Failed enforcing protected DACL on '{}': {msg}",
+                    service_dir.display()
+                ),
+            )
+        })?;
+
+        Ok((service_dir, sddl, set_owner_admins))
+    }
+
+    fn load_env_map(service_dir: &Path) -> BTreeMap<String, String> {
+        let map_path = service_dir.join(ENV_MAP_FILENAME);
+        if ensure_no_reparse_points(&map_path).is_err() {
+            return BTreeMap::new();
+        }
+        fs::read_to_string(&map_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<BTreeMap<String, String>>(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_env_map(
+        service_dir: &Path,
+        map: &BTreeMap<String, String>,
+        sddl: &str,
+        set_owner_admins: bool,
+    ) -> Result<(), HelperError> {
+        let map_path = service_dir.join(ENV_MAP_FILENAME);
+        let json = serde_json::to_vec_pretty(map).map_err(|e| {
+            HelperError::new(
+                HelperErrorCode::ExecutionFailed,
+                format!("Failed serializing secret env map: {e}"),
+            )
+        })?;
+        write_restricted_file_atomic(&map_path, &json, sddl, set_owner_admins)
+            .map_err(|msg| HelperError::new(HelperErrorCode::ExecutionFailed, msg))
+    }
+
+    fn update_env_file_entry(
+        &self,
+        service_dir: &Path,
+        sddl: &str,
+        set_owner_admins: bool,
+        var_name: &str,
+        payload: Option<&[u8]>,
+    ) -> Result<(), HelperError> {
+        let env_path = service_dir.join("service.env");
+        ensure_no_reparse_points(&env_path)
+            .map_err(|msg| HelperError::new(HelperErrorCode::InvalidArguments, msg))?;
+
+        let mut lines: Zeroizing<Vec<String>> = Zeroizing::new(Vec::new());
+        if env_path.exists() {
+            let meta = fs::symlink_metadata(&env_path).map_err(|e| {
+                HelperError::new(
+                    HelperErrorCode::ExecutionFailed,
+                    format!("Failed inspecting service.env: {e}"),
+                )
+            })?;
             if meta.file_type().is_file() {
-                if let Ok(mut f) = OpenOptions::new().write(true).open(path) {
-                    let mut zeros = vec![0u8; (meta.len() as usize).min(65536)];
-                    let _ = f.write_all(&zeros);
-                    let _ = f.sync_all();
-                    zeros.zeroize();
+                if let Ok(raw) = fs::read_to_string(&env_path) {
+                    let existing = Zeroizing::new(raw);
+                    for line in existing.lines() {
+                        let trimmed = line.trim();
+                        if !trimmed.starts_with(&format!("{var_name}=")) && !trimmed.is_empty() {
+                            lines.push(line.to_string());
+                        }
+                    }
                 }
             }
-            let _ = fs::remove_file(path);
         }
+
+        if let Some(bytes) = payload {
+            let secret_raw = std::str::from_utf8(bytes).map_err(|_| {
+                HelperError::new(
+                    HelperErrorCode::InvalidArguments,
+                    "Environment variable secret payload must be valid UTF-8",
+                )
+            })?;
+            if secret_raw.contains('\n') || secret_raw.contains('\r') || secret_raw.contains('\0') {
+                return Err(HelperError::new(
+                    HelperErrorCode::InvalidArguments,
+                    "Environment variable secret payload cannot contain newlines or NUL bytes",
+                ));
+            }
+            lines.push(format!("{var_name}={}", secret_raw.trim()));
+        }
+
+        let mut rendered = Zeroizing::new(String::new());
+        for line in lines.iter() {
+            rendered.push_str(line);
+            rendered.push('\n');
+        }
+
+        write_restricted_file_atomic(&env_path, rendered.as_bytes(), sddl, set_owner_admins)
+            .map_err(|msg| HelperError::new(HelperErrorCode::ExecutionFailed, msg))
+    }
+
+    fn scrub_and_remove_file(path: &Path) -> Result<(), HelperError> {
+        ensure_no_reparse_points(path)
+            .map_err(|msg| HelperError::new(HelperErrorCode::InvalidArguments, msg))?;
+
+        let meta = fs::symlink_metadata(path).map_err(|e| {
+            HelperError::new(
+                HelperErrorCode::ExecutionFailed,
+                format!("Failed inspecting secret file '{}': {e}", path.display()),
+            )
+        })?;
+        if !meta.file_type().is_file() {
+            return Err(HelperError::new(
+                HelperErrorCode::InvalidArguments,
+                format!("Secret path '{}' is not a regular file", path.display()),
+            ));
+        }
+
+        if let Ok(mut file) = OpenOptions::new().write(true).open(path) {
+            let mut zeros = vec![0u8; MAX_SCRUB_CHUNK_BYTES];
+            let mut remaining = meta.len();
+            while remaining > 0 {
+                let chunk = remaining.min(MAX_SCRUB_CHUNK_BYTES as u64) as usize;
+                if file.write_all(&zeros[..chunk]).is_err() {
+                    break;
+                }
+                remaining -= chunk as u64;
+            }
+            let _ = file.sync_all();
+            zeros.zeroize();
+        }
+
+        fs::remove_file(path).map_err(|e| {
+            HelperError::new(
+                HelperErrorCode::ExecutionFailed,
+                format!("Failed to delete secret file '{}': {e}", path.display()),
+            )
+        })
     }
 
     /// Securely delivers an isolated secret file to the service credential store.
@@ -133,58 +304,29 @@ impl WindowsServiceSecretManager {
         env_var_name: Option<&str>,
         payload: &[u8],
     ) -> Result<DeliveredSecretSnapshot, HelperError> {
-        let service_dir = self.base_dir.join(service_name);
-        if !service_dir.exists() {
-            fs::create_dir_all(&service_dir).map_err(|e| {
-                HelperError::new(
-                    HelperErrorCode::ExecutionFailed,
-                    format!(
-                        "Failed to create service directory '{}': {e}",
-                        service_dir.display()
-                    ),
-                )
-            })?;
-            self.apply_dacl(&service_dir, service_name)?;
-        }
+        self.validate_service_and_secret_id(service_name, secret_id)?;
+        let (service_dir, sddl, set_owner_admins) =
+            self.ensure_service_dir_secured(service_name, true)?;
 
         let target_path = service_dir.join(secret_id);
-        let temp_path = service_dir.join(format!(".{}.{}.tmp", secret_id, uuid::Uuid::new_v4()));
+        write_restricted_file_atomic(&target_path, payload, &sddl, set_owner_admins)
+            .map_err(|msg| HelperError::new(HelperErrorCode::ExecutionFailed, msg))?;
 
-        // Write to temp file atomically
-        fs::write(&temp_path, payload).map_err(|e| {
-            Self::scrub_and_remove_temp(&temp_path);
-            HelperError::new(
-                HelperErrorCode::ExecutionFailed,
-                format!(
-                    "Failed to write temporary secret file '{}': {e}",
-                    temp_path.display()
-                ),
-            )
-        })?;
-
-        // Restrict permissions on temp file before moving (fail closed)
-        if let Err(err) = self.apply_dacl(&temp_path, service_name) {
-            Self::scrub_and_remove_temp(&temp_path);
-            return Err(err);
-        }
-
-        fs::rename(&temp_path, &target_path).map_err(|e| {
-            Self::scrub_and_remove_temp(&temp_path);
-            HelperError::new(
-                HelperErrorCode::ExecutionFailed,
-                format!(
-                    "Failed to atomically commit secret file '{}': {e}",
-                    target_path.display()
-                ),
-            )
-        })?;
-
-        // Re-apply DACL on committed file (fail closed)
-        self.apply_dacl(&target_path, service_name)?;
-
-        // Update environment file if env_var_name specified
+        let mut env_map = Self::load_env_map(&service_dir);
         if let Some(var_name) = env_var_name {
-            self.update_env_file(&service_dir, service_name, var_name, payload)?;
+            self.update_env_file_entry(
+                &service_dir,
+                &sddl,
+                set_owner_admins,
+                var_name,
+                Some(payload),
+            )?;
+            env_map.insert(secret_id.to_string(), var_name.to_string());
+            Self::save_env_map(&service_dir, &env_map, &sddl, set_owner_admins)?;
+        } else if let Some(prev_var) = env_map.remove(secret_id) {
+            let _ =
+                self.update_env_file_entry(&service_dir, &sddl, set_owner_admins, &prev_var, None);
+            Self::save_env_map(&service_dir, &env_map, &sddl, set_owner_admins)?;
         }
 
         let sha256 = Self::hash_payload(payload);
@@ -199,126 +341,28 @@ impl WindowsServiceSecretManager {
         })
     }
 
-    /// Updates the service.env file with restricted permissions.
-    fn update_env_file(
-        &self,
-        service_dir: &Path,
-        service_name: &str,
-        var_name: &str,
-        payload: &[u8],
-    ) -> Result<(), HelperError> {
-        let secret_raw = std::str::from_utf8(payload).map_err(|_| {
-            HelperError::new(
-                HelperErrorCode::InvalidArguments,
-                "Environment variable secret payload must be valid UTF-8",
-            )
-        })?;
-        if secret_raw.contains('\n') || secret_raw.contains('\r') || secret_raw.contains('\0') {
-            return Err(HelperError::new(
-                HelperErrorCode::InvalidArguments,
-                "Environment variable secret payload cannot contain newlines or NUL bytes",
-            ));
-        }
-
-        let env_path = service_dir.join("service.env");
-        let temp_path = service_dir.join(format!(".service.env.{}.tmp", uuid::Uuid::new_v4()));
-
-        let mut lines = Vec::new();
-        if env_path.exists() {
-            if let Ok(content) = fs::read_to_string(&env_path) {
-                for line in content.lines() {
-                    let trimmed = line.trim();
-                    if !trimmed.starts_with(&format!("{var_name}=")) && !trimmed.is_empty() {
-                        lines.push(line.to_string());
-                    }
-                }
-            }
-        }
-
-        let secret_str = secret_raw.trim().to_string();
-        lines.push(format!("{var_name}={secret_str}"));
-
-        let mut file = File::create(&temp_path).map_err(|e| {
-            HelperError::new(
-                HelperErrorCode::ExecutionFailed,
-                format!(
-                    "Failed to create temporary environment file '{}': {e}",
-                    temp_path.display()
-                ),
-            )
-        })?;
-
-        for line in lines {
-            if let Err(e) = writeln!(file, "{line}") {
-                drop(file);
-                Self::scrub_and_remove_temp(&temp_path);
-                return Err(HelperError::new(
-                    HelperErrorCode::ExecutionFailed,
-                    format!("Failed to write environment line: {e}"),
-                ));
-            }
-        }
-
-        if let Err(e) = file.sync_all() {
-            drop(file);
-            Self::scrub_and_remove_temp(&temp_path);
-            return Err(HelperError::new(
-                HelperErrorCode::ExecutionFailed,
-                format!("Failed to sync environment file: {e}"),
-            ));
-        }
-        drop(file);
-
-        if let Err(err) = self.apply_dacl(&temp_path, service_name) {
-            Self::scrub_and_remove_temp(&temp_path);
-            return Err(err);
-        }
-
-        fs::rename(&temp_path, &env_path).map_err(|e| {
-            Self::scrub_and_remove_temp(&temp_path);
-            HelperError::new(
-                HelperErrorCode::ExecutionFailed,
-                format!(
-                    "Failed to atomically commit environment file '{}': {e}",
-                    env_path.display()
-                ),
-            )
-        })?;
-
-        self.apply_dacl(&env_path, service_name)?;
-
-        Ok(())
-    }
-
-    /// Securely overwrites (zeroizes) on disk and removes a delivered secret.
+    /// Securely overwrites (zeroizes) on disk, removes a delivered secret, and cleans up
+    /// any associated environment variable entry from `service.env`.
     pub fn revoke_secret(&self, service_name: &str, secret_id: &str) -> Result<bool, HelperError> {
-        let target_path = self.base_dir.join(service_name).join(secret_id);
-        if !target_path.exists() {
-            return Ok(false);
+        self.validate_service_and_secret_id(service_name, secret_id)?;
+        let (service_dir, sddl, set_owner_admins) =
+            self.ensure_service_dir_secured(service_name, false)?;
+
+        let target_path = service_dir.join(secret_id);
+        let existed = if target_path.exists() {
+            Self::scrub_and_remove_file(&target_path)?;
+            true
+        } else {
+            false
+        };
+
+        let mut env_map = Self::load_env_map(&service_dir);
+        if let Some(var_name) = env_map.remove(secret_id) {
+            self.update_env_file_entry(&service_dir, &sddl, set_owner_admins, &var_name, None)?;
+            Self::save_env_map(&service_dir, &env_map, &sddl, set_owner_admins)?;
         }
 
-        // Overwrite file content with zeros before deletion
-        if let Ok(metadata) = fs::metadata(&target_path) {
-            let len = metadata.len() as usize;
-            if let Ok(mut file) = OpenOptions::new().write(true).open(&target_path) {
-                let mut zeros = vec![0u8; len];
-                let _ = file.write_all(&zeros);
-                let _ = file.sync_all();
-                zeros.zeroize();
-            }
-        }
-
-        fs::remove_file(&target_path).map_err(|e| {
-            HelperError::new(
-                HelperErrorCode::ExecutionFailed,
-                format!(
-                    "Failed to delete secret file '{}': {e}",
-                    target_path.display()
-                ),
-            )
-        })?;
-
-        Ok(true)
+        Ok(existed)
     }
 
     /// Inspects whether a delivered secret currently exists and returns its SHA-256 hash.
@@ -327,13 +371,29 @@ impl WindowsServiceSecretManager {
         service_name: &str,
         secret_id: &str,
     ) -> Result<DeliveredSecretSnapshot, HelperError> {
-        let target_path = self.base_dir.join(service_name).join(secret_id);
-        let exists = target_path.exists();
+        self.validate_service_and_secret_id(service_name, secret_id)?;
+        let service_dir = self.base_dir.join(service_name);
+        let target_path = service_dir.join(secret_id);
+
+        if ensure_no_reparse_points(&target_path).is_err() {
+            return Err(HelperError::new(
+                HelperErrorCode::InvalidArguments,
+                format!(
+                    "Refusing reparse point/symlink secret path '{}'",
+                    target_path.display()
+                ),
+            ));
+        }
+
+        let exists = fs::symlink_metadata(&target_path)
+            .map(|m| m.file_type().is_file() && !m.file_type().is_symlink())
+            .unwrap_or(false);
 
         let payload_sha256 = if exists {
-            fs::read(&target_path)
-                .ok()
-                .map(|bytes| Self::hash_payload(&bytes))
+            fs::read(&target_path).ok().map(|bytes| {
+                let z = Zeroizing::new(bytes);
+                Self::hash_payload(&z)
+            })
         } else {
             None
         };

@@ -654,9 +654,32 @@ impl WindowsFirewallManager {
     }
 
     fn delete_com_rule(&self, rule_name: &str) -> Result<(), HelperError> {
+        if !rule_name.starts_with(LOCOPS_RULE_PREFIX) {
+            return Err(HelperError::new(
+                HelperErrorCode::DisallowedOperation,
+                format!("Refusing to delete non-LocOps firewall rule '{rule_name}'"),
+            ));
+        }
         let (_guard, rules) = open_fw_rules()?;
         let name_bstr = BSTR::from(rule_name);
         for _ in 0..8 {
+            // Verify Grouping is either empty or "LocOps" before removing.
+            // SAFETY: `rules` and `name_bstr` are valid COM inputs for `INetFwRules::Item`.
+            if let Ok(existing) = unsafe { rules.Item(&name_bstr) } {
+                // SAFETY: `existing` is a valid `INetFwRule` interface pointer.
+                if let Ok(grouping) = unsafe { existing.Grouping() } {
+                    let g_str = grouping.to_string();
+                    if !g_str.trim().is_empty() && g_str.trim() != "LocOps" {
+                        return Err(HelperError::new(
+                            HelperErrorCode::DisallowedOperation,
+                            format!(
+                                "Refusing to delete rule '{rule_name}' owned by external grouping '{g_str}'"
+                            ),
+                        ));
+                    }
+                }
+            }
+
             // SAFETY: `rules` and `name_bstr` are valid COM inputs for `INetFwRules::Remove`.
             match unsafe { rules.Remove(&name_bstr) } {
                 Ok(()) => {
@@ -680,7 +703,7 @@ impl WindowsFirewallManager {
         Ok(())
     }
 
-    fn restore_baseline(&self, rule_name: &str, before: &FirewallRuleSnapshot) -> bool {
+    pub(crate) fn restore_baseline(&self, rule_name: &str, before: &FirewallRuleSnapshot) -> bool {
         if before.exists {
             let _ = self.delete_com_rule(rule_name);
             if let Some(ref scoped) = before.scoped_rule {

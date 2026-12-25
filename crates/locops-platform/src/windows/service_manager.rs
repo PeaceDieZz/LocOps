@@ -54,13 +54,13 @@ pub const MANAGED_CADDY_DISPLAY_NAME: &str = "LocOps Caddy Gateway";
 /// conflicting with Caddyfile `/load` reloads that omit an explicit `admin` directive.
 pub const CADDY_BOOTSTRAP_JSON: &str = "{}\n";
 
-/// Returns the system-level directory for the LocOps-managed Caddy binary (`%ProgramFiles%\LocOps\caddy`).
+/// Returns the system-level directory for the LocOps-managed Caddy binary (`%ProgramFiles%\LocOps\caddy`)
+/// resolved via `SHGetKnownFolderPath(FOLDERID_ProgramFiles)` rather than untrusted environment variables.
 #[must_use]
 pub fn managed_caddy_system_dir() -> PathBuf {
-    let pf = std::env::var_os("ProgramFiles")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
-    pf.join("LocOps").join("caddy")
+    super::security::known_program_files_dir()
+        .join("LocOps")
+        .join("caddy")
 }
 
 /// Returns non-privileged bundled Caddy candidate directories (colocated `caddy/` and `%LOCALAPPDATA%\LocOps\caddy`).
@@ -450,6 +450,8 @@ impl WindowsServiceManager {
         }
 
         let target_dir = managed_caddy_system_dir();
+        super::security::ensure_no_reparse_points(&target_dir)
+            .map_err(|msg| HelperError::new(HelperErrorCode::InvalidArguments, msg))?;
         fs::create_dir_all(&target_dir).map_err(|e| {
             HelperError::new(
                 HelperErrorCode::ExecutionFailed,
@@ -459,22 +461,55 @@ impl WindowsServiceManager {
                 ),
             )
         })?;
+        // Harden target_dir so only SYSTEM / Administrators can modify binaries or bootstrap configs
+        let managed_dir_sddl = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FXFR;;;BU)";
+        super::security::apply_protected_sddl(&target_dir, managed_dir_sddl, true)
+            .map_err(|msg| HelperError::new(HelperErrorCode::ExecutionFailed, msg))?;
 
         let target_exe = target_dir.join("caddy.exe");
+        super::security::ensure_no_reparse_points(&target_exe)
+            .map_err(|msg| HelperError::new(HelperErrorCode::InvalidArguments, msg))?;
         let target_valid = target_exe.is_file()
             && verify_file_sha256(&target_exe, BUNDLED_CADDY_WINDOWS_AMD64_SHA256).is_ok();
 
         if !target_valid {
-            let tmp_exe = target_dir.join("caddy.exe.tmp");
-            fs::copy(&source_exe, &tmp_exe).map_err(|e| {
+            super::security::ensure_no_reparse_points(&source_exe)
+                .map_err(|msg| HelperError::new(HelperErrorCode::InvalidArguments, msg))?;
+            let tmp_exe = target_dir.join(format!("caddy.{}.tmp", uuid::Uuid::new_v4().simple()));
+            let mut src_f = File::open(&source_exe).map_err(|e| {
                 HelperError::new(
                     HelperErrorCode::ExecutionFailed,
                     format!(
-                        "Failed to copy bundled Caddy binary to {}: {e}",
-                        tmp_exe.display()
+                        "Failed opening bundled Caddy source {}: {e}",
+                        source_exe.display()
                     ),
                 )
             })?;
+            let mut dst_f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_exe)
+                .map_err(|e| {
+                    HelperError::new(
+                        HelperErrorCode::ExecutionFailed,
+                        format!(
+                            "Failed creating staged Caddy temp {}: {e}",
+                            tmp_exe.display()
+                        ),
+                    )
+                })?;
+            if let Err(e) = std::io::copy(&mut src_f, &mut dst_f).and_then(|_| dst_f.sync_all()) {
+                drop(dst_f);
+                let _ = fs::remove_file(&tmp_exe);
+                return Err(HelperError::new(
+                    HelperErrorCode::ExecutionFailed,
+                    format!(
+                        "Failed copying bundled Caddy binary to {}: {e}",
+                        tmp_exe.display()
+                    ),
+                ));
+            }
+            drop(dst_f);
             if let Err(err) = verify_file_sha256(&tmp_exe, BUNDLED_CADDY_WINDOWS_AMD64_SHA256) {
                 let _ = fs::remove_file(&tmp_exe);
                 return Err(err);
@@ -492,17 +527,28 @@ impl WindowsServiceManager {
                     ),
                 )
             })?;
+            super::security::apply_protected_sddl(&target_exe, managed_dir_sddl, true)
+                .map_err(|msg| HelperError::new(HelperErrorCode::ExecutionFailed, msg))?;
         }
 
         if let Some(source_dir) = source_exe.parent() {
             let src_license = source_dir.join("CADDY-LICENSE.txt");
             let dst_license = target_dir.join("CADDY-LICENSE.txt");
-            if src_license.is_file() && !dst_license.exists() {
-                let _ = fs::copy(&src_license, &dst_license);
+            if let Ok(meta) = fs::symlink_metadata(&src_license) {
+                if !meta.file_type().is_symlink()
+                    && meta.file_type().is_file()
+                    && meta.len() <= 512 * 1024
+                    && super::security::ensure_no_reparse_points(&src_license).is_ok()
+                    && !dst_license.exists()
+                {
+                    let _ = fs::copy(&src_license, &dst_license);
+                }
             }
         }
 
         let bootstrap_path = target_dir.join("caddy.bootstrap.json");
+        super::security::ensure_no_reparse_points(&bootstrap_path)
+            .map_err(|msg| HelperError::new(HelperErrorCode::InvalidArguments, msg))?;
         let should_rewrite_legacy_bootstrap = fs::read_to_string(&bootstrap_path)
             .ok()
             .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
@@ -517,15 +563,13 @@ impl WindowsServiceManager {
                 })
             });
         if !bootstrap_path.exists() || should_rewrite_legacy_bootstrap {
-            fs::write(&bootstrap_path, CADDY_BOOTSTRAP_JSON).map_err(|e| {
-                HelperError::new(
-                    HelperErrorCode::ExecutionFailed,
-                    format!(
-                        "Failed to write Caddy bootstrap config {}: {e}",
-                        bootstrap_path.display()
-                    ),
-                )
-            })?;
+            super::security::write_restricted_file_atomic(
+                &bootstrap_path,
+                CADDY_BOOTSTRAP_JSON.as_bytes(),
+                managed_dir_sddl,
+                true,
+            )
+            .map_err(|msg| HelperError::new(HelperErrorCode::ExecutionFailed, msg))?;
         }
 
         let before_state = self.query_service(MANAGED_CADDY_SERVICE_NAME)?;
@@ -575,7 +619,9 @@ impl WindowsServiceManager {
 
     /// Safely removes only LocOps-managed Caddy directories (never touches external Caddy installs).
     ///
-    /// Returns `true` if at least one managed Caddy directory was removed.
+    /// When running elevated, strictly deletes only `%ProgramFiles%\LocOps\caddy` after verifying
+    /// zero NTFS reparse points/junctions across its ancestors (never removes user-writable `%LOCALAPPDATA%`
+    /// while elevated). Returns `true` if at least one managed Caddy directory was removed.
     pub fn remove_managed_caddy_files(&self) -> Result<bool, HelperError> {
         if self.query_service(MANAGED_CADDY_SERVICE_NAME)? == ServiceStatus::Running {
             return Err(HelperError::new(
@@ -585,31 +631,41 @@ impl WindowsServiceManager {
         }
 
         let system_dir = managed_caddy_system_dir();
-        if system_dir.exists() && !super::helper_adapter::is_current_process_elevated() {
+        if super::helper_adapter::is_current_process_elevated() {
+            if !system_dir.exists() {
+                return Ok(false);
+            }
+            super::security::ensure_no_reparse_points(&system_dir)
+                .map_err(|msg| HelperError::new(HelperErrorCode::InvalidArguments, msg))?;
+            fs::remove_dir_all(&system_dir).map_err(|e| {
+                HelperError::new(
+                    HelperErrorCode::ExecutionFailed,
+                    format!(
+                        "Failed to remove managed Caddy directory {}: {e}",
+                        system_dir.display()
+                    ),
+                )
+            })?;
+            return Ok(true);
+        }
+
+        let mut removed_any = false;
+        if system_dir.exists() {
             let resp = super::session_broker::ElevatedSessionBroker::global()
                 .execute_elevated(PrivilegedOperation::RemoveManagedCaddyFiles)?;
-            let removed = resp
+            removed_any = resp
                 .after_state
                 .as_ref()
                 .and_then(|v| v.get("removed"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
-            return Ok(removed);
         }
 
-        let mut dirs_to_check = vec![system_dir];
+        // Remove unprivileged user-local directories directly as current user (with reparse check)
         for dir in bundled_caddy_candidate_dirs() {
-            if !dirs_to_check.iter().any(|existing| existing == &dir) {
-                dirs_to_check.push(dir);
-            }
-        }
-
-        let mut removed_any = false;
-        for dir in dirs_to_check {
-            if !dir.exists() {
+            if dir == system_dir || !dir.exists() {
                 continue;
             }
-            // Double-check invariant: only delete folders ending with `LocOps\caddy` or `<exe>\caddy`
             let is_caddy_leaf = dir
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -617,6 +673,8 @@ impl WindowsServiceManager {
             if !is_caddy_leaf {
                 continue;
             }
+            super::security::ensure_no_reparse_points(&dir)
+                .map_err(|msg| HelperError::new(HelperErrorCode::InvalidArguments, msg))?;
             fs::remove_dir_all(&dir).map_err(|e| {
                 HelperError::new(
                     HelperErrorCode::ExecutionFailed,

@@ -388,4 +388,12 @@ fn test_windows_service_secret_delivery_roundtrip_and_revocation() {
         .execute(&req_query)
         .expect("execute query after revoke");
     assert_eq!(resp_query_after.after_state.unwrap()["exists"], false);
+
+    // 5. Revoking secret must also purge its mapped env var entry from service.env
+    let env_after_revoke =
+        std::fs::read_to_string(&env_file).expect("read service.env after revoke");
+    assert!(
+        !env_after_revoke.contains("CLOUDFLARE_API_TOKEN"),
+        "revoked secret remained in service.env: {env_after_revoke}"
+    );
 }

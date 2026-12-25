@@ -233,6 +233,7 @@ impl PrivilegedHelperPort for WindowsPrivilegedHelperAdapter {
             }
             PrivilegedOperation::FirewallApplyBatch { rules } => {
                 let mut outcomes = Vec::with_capacity(rules.len());
+                let mut applied_snapshots = Vec::with_capacity(rules.len());
                 for spec in rules {
                     let normalized = FirewallProfile::normalize_list(&spec.profiles, spec.profile);
                     match self.firewall_manager.com_apply_rule_with_profiles(
@@ -245,8 +246,28 @@ impl PrivilegedHelperPort for WindowsPrivilegedHelperAdapter {
                         &normalized,
                         &spec.remote_ips,
                     ) {
-                        Ok(outcome) => outcomes.push(outcome),
-                        Err(err) => return Ok(PrivilegedResponse::failure(request.id, err)),
+                        Ok(outcome) => {
+                            applied_snapshots.push(outcome.before_state.clone());
+                            outcomes.push(outcome);
+                        }
+                        Err(err) => {
+                            let attempted = !applied_snapshots.is_empty();
+                            let mut rollback_ok = true;
+                            for prev in applied_snapshots.into_iter().rev() {
+                                if !self
+                                    .firewall_manager
+                                    .restore_baseline(&prev.rule_name, &prev)
+                                {
+                                    rollback_ok = false;
+                                }
+                            }
+                            let annotated = if attempted {
+                                err.with_rollback(true, rollback_ok)
+                            } else {
+                                err
+                            };
+                            return Ok(PrivilegedResponse::failure(request.id, annotated));
+                        }
                     }
                 }
                 PrivilegedResponse::success(

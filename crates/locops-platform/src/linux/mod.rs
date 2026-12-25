@@ -27,6 +27,43 @@ pub use helper_adapter::{is_current_process_elevated, LinuxPrivilegedHelperAdapt
 pub use secret_delivery::LinuxServiceSecretManager;
 pub use service_manager::LinuxServiceManager;
 
+/// Resolves a verified root-owned, non-world-writable system executable from allowlisted
+/// system paths (`candidates`), preventing `PATH` / symlink hijacking under `root`.
+pub(crate) fn resolve_root_owned_system_binary(
+    candidates: &[&str],
+    tool_label: &str,
+) -> Result<PathBuf, AppError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    for raw in candidates {
+        let path = PathBuf::from(raw);
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            continue;
+        }
+        let Ok(canon) = std::fs::canonicalize(&path) else {
+            continue;
+        };
+        let Ok(canon_meta) = std::fs::symlink_metadata(&canon) else {
+            continue;
+        };
+        if !canon_meta.file_type().is_file() {
+            continue;
+        }
+        if canon_meta.uid() != 0 || (canon_meta.permissions().mode() & 0o022) != 0 {
+            continue;
+        }
+        return Ok(canon);
+    }
+
+    Err(AppError::platform(format!(
+        "No root-owned secure binary found for {tool_label} in {:?}",
+        candidates
+    )))
+}
+
 /// Linux platform adapter.
 #[derive(Debug, Clone, Default)]
 pub struct LinuxPlatformAdapter {

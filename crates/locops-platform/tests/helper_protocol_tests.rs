@@ -545,3 +545,84 @@ fn test_validator_rejects_arbitrary_binaries_untrimmed_ids_and_control_chars() {
         HelperErrorCode::InvalidArguments
     );
 }
+
+#[test]
+fn test_validator_wave1_blocks_arbitrary_caddy_subcommands_port_2019_and_excess_remote_ips() {
+    let token = generate_session_token();
+    let validator = RequestValidator::with_session_token(&token);
+
+    #[cfg(target_os = "windows")]
+    let valid_caddy = PathBuf::from("C:\\Program Files\\Caddy\\caddy.exe");
+    #[cfg(not(target_os = "windows"))]
+    let valid_caddy = PathBuf::from("/usr/bin/caddy");
+
+    #[cfg(target_os = "windows")]
+    let user_cfg = "C:\\Users\\Alice\\evil.caddyfile".to_string();
+    #[cfg(not(target_os = "windows"))]
+    let user_cfg = "/home/alice/evil.caddyfile".to_string();
+
+    // Arbitrary Caddy subcommands & --envfile & user-owned --config must fail
+    for bad_args in [
+        vec![],
+        vec!["file-server".to_string()],
+        vec!["run".to_string(), "--envfile".to_string(), user_cfg.clone()],
+        vec!["run".to_string(), "--config".to_string(), user_cfg],
+        vec!["run".to_string(), "--watch".to_string()],
+    ] {
+        let op = PrivilegedOperation::ServiceInstall {
+            service_name: "caddy".to_string(),
+            display_name: "Caddy Service".to_string(),
+            binary_path: valid_caddy.clone(),
+            arguments: bad_args,
+            auto_start: false,
+        };
+        assert_eq!(
+            validator
+                .validate(&PrivilegedRequest::new(op, 1000, &token))
+                .unwrap_err()
+                .code,
+            HelperErrorCode::InvalidArguments
+        );
+    }
+
+    // Inbound Allow on Caddy Admin API port 2019 is forbidden
+    let op_admin_port = PrivilegedOperation::FirewallApply {
+        rule_id: "locops-admin-expose".to_string(),
+        display_name: "Expose Admin".to_string(),
+        direction: RuleDirection::Inbound,
+        action: FirewallAction::Allow,
+        protocol: TransportProtocol::Tcp,
+        port: 2019,
+        profile: Some(FirewallProfile::Public),
+        profiles: vec![FirewallProfile::Public],
+        remote_ips: vec![],
+    };
+    assert_eq!(
+        validator
+            .validate(&PrivilegedRequest::new(op_admin_port, 1000, &token))
+            .unwrap_err()
+            .code,
+        HelperErrorCode::DisallowedOperation
+    );
+
+    // Excessive remote_ips > 64 is rejected
+    let many_ips: Vec<String> = (1..=65).map(|i| format!("10.0.0.{i}")).collect();
+    let op_many_ips = PrivilegedOperation::FirewallApply {
+        rule_id: "locops-many-ips".to_string(),
+        display_name: "Too Many IPs".to_string(),
+        direction: RuleDirection::Inbound,
+        action: FirewallAction::Allow,
+        protocol: TransportProtocol::Tcp,
+        port: 8443,
+        profile: Some(FirewallProfile::Private),
+        profiles: vec![FirewallProfile::Private],
+        remote_ips: many_ips,
+    };
+    assert_eq!(
+        validator
+            .validate(&PrivilegedRequest::new(op_many_ips, 1000, &token))
+            .unwrap_err()
+            .code,
+        HelperErrorCode::InvalidArguments
+    );
+}

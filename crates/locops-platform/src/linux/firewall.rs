@@ -23,7 +23,11 @@ impl LinuxFirewallAdapter {
 
 impl FirewallDiscoveryPort for LinuxFirewallAdapter {
     fn list_rules(&self) -> Result<Vec<FirewallRule>, AppError> {
-        let mut cmd = Command::new("iptables");
+        let iptables_bin = super::resolve_root_owned_system_binary(
+            &["/usr/sbin/iptables", "/sbin/iptables", "/usr/bin/iptables"],
+            "iptables",
+        )?;
+        let mut cmd = Command::new(&iptables_bin);
         cmd.arg("-S");
         let output = run_command_with_timeout(&mut cmd, DEFAULT_COMMAND_TIMEOUT)?;
 

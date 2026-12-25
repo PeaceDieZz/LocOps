@@ -11,6 +11,9 @@ use locops_core::domain::platform::ServiceStatus;
 use serde::{Deserialize, Serialize};
 
 use crate::helper::validator::ALLOWED_SERVICES;
+use crate::process_exec::{run_command_with_timeout, DEFAULT_COMMAND_TIMEOUT};
+
+const SYSTEMCTL_CANDIDATES: &[&str] = &["/usr/bin/systemctl", "/bin/systemctl"];
 
 /// Timeout for service state transitions during start/stop/restart operations.
 const SERVICE_POLL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -53,22 +56,18 @@ impl LinuxServiceManager {
     pub fn query_service(&self, service_name: &str) -> Result<ServiceStatus, HelperError> {
         self.validate_allowlist(service_name)?;
 
-        let output = match Command::new("systemctl")
-            .arg("is-active")
-            .arg(service_name)
-            .output()
-        {
+        let systemctl_bin =
+            super::resolve_root_owned_system_binary(SYSTEMCTL_CANDIDATES, "systemctl")
+                .map_err(|e| HelperError::new(HelperErrorCode::ExecutionFailed, e.message))?;
+
+        let mut cmd = Command::new(&systemctl_bin);
+        cmd.arg("is-active").arg(service_name);
+        let output = match run_command_with_timeout(&mut cmd, DEFAULT_COMMAND_TIMEOUT) {
             Ok(out) => out,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(ServiceStatus::NotFound);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                return Ok(ServiceStatus::PermissionDenied);
-            }
             Err(e) => {
                 return Err(HelperError::new(
                     HelperErrorCode::ExecutionFailed,
-                    format!("Failed to invoke systemctl is-active: {e}"),
+                    format!("Failed to invoke systemctl is-active: {}", e.message),
                 ));
             }
         };
@@ -110,10 +109,15 @@ impl LinuxServiceManager {
 
     /// Executes a systemctl command directly with argument list (never through shell).
     fn run_systemctl(&self, args: &[&str]) -> Result<(), HelperError> {
-        let output = Command::new("systemctl").args(args).output().map_err(|e| {
+        let systemctl_bin =
+            super::resolve_root_owned_system_binary(SYSTEMCTL_CANDIDATES, "systemctl")
+                .map_err(|e| HelperError::new(HelperErrorCode::ExecutionFailed, e.message))?;
+        let mut cmd = Command::new(&systemctl_bin);
+        cmd.args(args);
+        let output = run_command_with_timeout(&mut cmd, DEFAULT_COMMAND_TIMEOUT).map_err(|e| {
             HelperError::new(
                 HelperErrorCode::ExecutionFailed,
-                format!("Failed to invoke systemctl {:?}: {e}", args),
+                format!("Failed to invoke systemctl {:?}: {}", args, e.message),
             )
         })?;
 
@@ -212,8 +216,46 @@ impl LinuxServiceManager {
 
         let unit_path = PathBuf::from(format!("/etc/systemd/system/{service_name}.service"));
 
-        // Capture previous unit file content for rollback if it exists
-        let backup_content = fs::read(&unit_path).ok();
+        // Refuse overwriting foreign non-LocOps systemd units.
+        let backup_content = match fs::symlink_metadata(&unit_path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    return Err(HelperError::new(
+                        HelperErrorCode::DisallowedOperation,
+                        format!(
+                            "Refusing to overwrite symlink/non-regular unit file {}",
+                            unit_path.display()
+                        ),
+                    ));
+                }
+                let existing = fs::read_to_string(&unit_path).map_err(|e| {
+                    HelperError::new(
+                        HelperErrorCode::ExecutionFailed,
+                        format!(
+                            "Failed reading existing unit file {}: {e}",
+                            unit_path.display()
+                        ),
+                    )
+                })?;
+                if !existing.contains("(managed by LocOps)") {
+                    return Err(HelperError::new(
+                        HelperErrorCode::DisallowedOperation,
+                        format!(
+                            "Refusing to overwrite existing unmanaged systemd unit '{}'",
+                            unit_path.display()
+                        ),
+                    ));
+                }
+                Some(existing.into_bytes())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                return Err(HelperError::new(
+                    HelperErrorCode::ExecutionFailed,
+                    format!("Failed inspecting unit file {}: {e}", unit_path.display()),
+                ));
+            }
+        };
 
         let unit_content = Self::generate_unit_file(display_name, binary_path, arguments);
 

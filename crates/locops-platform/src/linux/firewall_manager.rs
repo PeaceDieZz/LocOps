@@ -119,7 +119,12 @@ impl LinuxFirewallManager {
 
     /// Invokes `iptables` directly with argument array and bounded timeout (never through shell).
     fn run_iptables(&self, args: &[String]) -> Result<String, HelperError> {
-        let mut cmd = Command::new("iptables");
+        let iptables_bin = super::resolve_root_owned_system_binary(
+            &["/usr/sbin/iptables", "/sbin/iptables", "/usr/bin/iptables"],
+            "iptables",
+        )
+        .map_err(|e| HelperError::new(HelperErrorCode::ExecutionFailed, e.message))?;
+        let mut cmd = Command::new(&iptables_bin);
         cmd.args(args);
         let output = run_command_with_timeout(&mut cmd, DEFAULT_COMMAND_TIMEOUT).map_err(|e| {
             HelperError::new(
@@ -184,7 +189,7 @@ impl LinuxFirewallManager {
     }
 
     /// Restores the exact prior baseline state during a failure/rollback.
-    fn restore_baseline(&self, rule_id: &str, before: &FirewallRuleSnapshot) -> bool {
+    pub(crate) fn restore_baseline(&self, rule_id: &str, before: &FirewallRuleSnapshot) -> bool {
         if before.exists {
             let _ = self.remove_matching_rules(rule_id);
             if let Some(ref raw_line) = before.raw_details {
