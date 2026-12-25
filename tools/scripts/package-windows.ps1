@@ -88,19 +88,28 @@ function Write-LatestManifest {
     }
 
     $latestPath = Join-Path $OutDir "latest.json"
-    $manifest = if (Test-Path $latestPath) {
-        Get-Content -Raw -Path $latestPath | ConvertFrom-Json -AsHashtable
-    } else {
-        @{
-            version   = $Version
-            notes     = "LocOps v$Version"
-            pub_date  = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
-            platforms = @{}
+    $manifest = @{
+        version   = $Version
+        notes     = "LocOps v$Version"
+        pub_date  = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+        platforms = @{}
+    }
+    if (Test-Path $latestPath) {
+        try {
+            $existing = Get-Content -Raw -Path $latestPath | ConvertFrom-Json
+            if ($existing -and $existing.notes) {
+                $manifest.notes = [string]$existing.notes
+            }
+            if ($existing -and $existing.platforms) {
+                foreach ($prop in $existing.platforms.PSObject.Properties) {
+                    $manifest.platforms[$prop.Name] = $prop.Value
+                }
+            }
+        }
+        catch {
+            # Ignore malformed prior latest.json and rebuild cleanly
         }
     }
-    $manifest.version = $Version
-    $manifest.pub_date = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
-    if (-not $manifest.platforms) { $manifest.platforms = @{} }
     foreach ($key in $PlatformKeys) {
         $manifest.platforms[$key] = @{
             signature = $SignatureText
