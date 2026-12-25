@@ -1,6 +1,5 @@
 import { mount } from 'svelte';
-import '@fontsource-variable/inter';
-import '@fontsource-variable/jetbrains-mono';
+import '../shared/styles/fonts.css';
 import '../shared/styles/app.css';
 import App from './App.svelte';
 import TrayMenuApp from './TrayMenuApp.svelte';

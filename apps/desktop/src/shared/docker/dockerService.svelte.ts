@@ -135,15 +135,21 @@ class DockerService {
   suggestingKey = $state<string | null>(null);
   portProbes = $state<Record<string, BackendProbeResult>>({});
   private initialized = false;
+  private initPromise: Promise<void> | null = null;
 
   async init(forceRefresh = false): Promise<void> {
     if (this.initialized && !forceRefresh) return;
+    if (this.initPromise && !forceRefresh) return this.initPromise;
     this.initialized = true;
-    try {
-      await this.discover();
-    } catch {
-      // Background init failure is surfaced in error banner when visiting DockerView
-    }
+    this.initPromise = this.discover()
+      .then(() => undefined)
+      .catch(() => {
+        // Background init failure is surfaced in error banner when visiting DockerView
+      })
+      .finally(() => {
+        this.initPromise = null;
+      });
+    await this.initPromise;
   }
 
   async discover(): Promise<DockerDiscoveryReport> {

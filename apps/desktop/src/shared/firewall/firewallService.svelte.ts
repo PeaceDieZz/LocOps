@@ -96,11 +96,16 @@ class FirewallService {
   isLoading = $state(false);
   error = $state<string | null>(null);
   private initialized = false;
+  private initPromise: Promise<void> | null = null;
 
   async init(force = false): Promise<void> {
     if (this.initialized && !force) return;
+    if (this.initPromise && !force) return this.initPromise;
     this.initialized = true;
-    await this.refresh();
+    this.initPromise = this.refresh().finally(() => {
+      this.initPromise = null;
+    });
+    await this.initPromise;
   }
 
   async refresh(): Promise<void> {

@@ -38,5 +38,21 @@ export default defineConfig({
     target: process.env.TAURI_ENV_PLATFORM === 'windows' ? 'chrome105' : 'safari13',
     minify: !process.env.TAURI_ENV_DEBUG,
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/lucide-svelte')) {
+            return 'vendor-icons';
+          }
+          if (id.includes('node_modules/bits-ui') || id.includes('node_modules/@floating-ui')) {
+            return 'vendor-ui';
+          }
+          if (id.includes('node_modules/@tauri-apps')) {
+            return 'vendor-tauri';
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

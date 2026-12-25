@@ -428,11 +428,14 @@ async fn storage_pick_project_folder(
     Ok(folder.map(|f| f.path().to_string_lossy().to_string()))
 }
 
-/// Returns log file directory diagnostics and active log file size.
+/// Returns log file directory diagnostics and active log file size asynchronously.
 #[cfg(not(test))]
 #[tauri::command]
-fn logging_get_info(paths: tauri::State<AppPaths>) -> Result<LogInfo, AppError> {
-    get_log_info(&paths.log_dir)
+async fn logging_get_info(paths: tauri::State<'_, AppPaths>) -> Result<LogInfo, AppError> {
+    let log_dir = paths.log_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || get_log_info(&log_dir))
+        .await
+        .map_err(|e| AppError::internal(format!("Failed joining logging_get_info task: {e}")))?
 }
 
 /// Reads the last N lines from the active log file asynchronously.
@@ -517,18 +520,27 @@ pub(crate) fn handle_locale_open_folder(paths: &paths::AppPaths) -> Result<bool,
     Ok(true)
 }
 
-/// Queries the complete localization catalog and diagnostics.
+/// Queries the complete localization catalog and diagnostics asynchronously.
 #[cfg(not(test))]
 #[tauri::command]
-fn locale_get_catalog(paths: tauri::State<AppPaths>) -> Result<LocaleCatalog, AppError> {
-    handle_locale_get_catalog(&paths)
+async fn locale_get_catalog(paths: tauri::State<'_, AppPaths>) -> Result<LocaleCatalog, AppError> {
+    let paths_clone = paths.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || handle_locale_get_catalog(&paths_clone))
+        .await
+        .map_err(|e| AppError::internal(format!("Failed joining locale_get_catalog task: {e}")))?
 }
 
-/// Loads a specific external locale pack by tag.
+/// Loads a specific external locale pack by tag asynchronously.
 #[cfg(not(test))]
 #[tauri::command]
-fn locale_load_pack(tag: String, paths: tauri::State<AppPaths>) -> Result<LocalePack, AppError> {
-    handle_locale_load_pack(&paths, &tag)
+async fn locale_load_pack(
+    tag: String,
+    paths: tauri::State<'_, AppPaths>,
+) -> Result<LocalePack, AppError> {
+    let paths_clone = paths.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || handle_locale_load_pack(&paths_clone, &tag))
+        .await
+        .map_err(|e| AppError::internal(format!("Failed joining locale_load_pack task: {e}")))?
 }
 
 /// Generates a starter translation template JSON string.

@@ -1,5 +1,5 @@
 ﻿<script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, type Component } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { Tooltip } from 'bits-ui';
   import TitleBar from './TitleBar.svelte';
@@ -17,11 +17,30 @@
   import { localizationStore, t } from '../i18n/localizationService.svelte';
   import type { NavigationView } from '../../types/navigation';
   import ProjectsView from '../../routes/ProjectsView.svelte';
-  import RoutesView from '../../routes/RoutesView.svelte';
-  import GatewayView from '../../routes/GatewayView.svelte';
-  import PortsView from '../../routes/PortsView.svelte';
-  import DockerView from '../../routes/DockerView.svelte';
-  import SettingsView from '../../routes/SettingsView.svelte';
+
+  const LAZY_VIEW_LOADERS: Partial<Record<NavigationView, () => Promise<{ default: Component }>>> = {
+    routes: () => import('../../routes/RoutesView.svelte'),
+    gateway: () => import('../../routes/GatewayView.svelte'),
+    ports: () => import('../../routes/PortsView.svelte'),
+    docker: () => import('../../routes/DockerView.svelte'),
+    settings: () => import('../../routes/SettingsView.svelte'),
+  };
+
+  let loadedViews = $state<Partial<Record<NavigationView, Component>>>({});
+  const inFlightViews = new Set<NavigationView>();
+
+  async function ensureViewLoaded(view: NavigationView): Promise<void> {
+    if (view === 'projects' || loadedViews[view] || inFlightViews.has(view)) return;
+    const loader = LAZY_VIEW_LOADERS[view];
+    if (!loader) return;
+    inFlightViews.add(view);
+    try {
+      const mod = await loader();
+      loadedViews = { ...loadedViews, [view]: mod.default };
+    } finally {
+      inFlightViews.delete(view);
+    }
+  }
 
   const VALID_NAV_VIEWS: NavigationView[] = [
     'projects',
@@ -38,6 +57,17 @@
       navigationStore.setView(view);
     });
   }
+
+  $effect(() => {
+    const view = navigationStore.currentView;
+    void ensureViewLoaded(view);
+    if (!isTauriEnvironment()) return;
+    if (view === 'ports' || view === 'gateway') {
+      void firewallService.init();
+    } else if (view === 'docker') {
+      void dockerService.init();
+    }
+  });
 
   $effect(() => {
     const discovery = gatewayService.discovery;
@@ -71,10 +101,8 @@
     void themeStore.init();
     void notificationService.init();
     void gatewayService.init();
-    void firewallService.init();
     if (isTauriEnvironment()) {
       void routeService.loadRoutes();
-      void dockerService.init();
     }
     const unsubscribeWindow = windowState.subscribe();
     window.addEventListener('keydown', onKeyDown);
@@ -171,16 +199,11 @@
       <main class="min-w-0 flex-1 overflow-hidden bg-background" id="main-content">
         {#if navigationStore.currentView === 'projects'}
           <ProjectsView />
-        {:else if navigationStore.currentView === 'routes'}
-          <RoutesView />
-        {:else if navigationStore.currentView === 'gateway'}
-          <GatewayView />
-        {:else if navigationStore.currentView === 'ports'}
-          <PortsView />
-        {:else if navigationStore.currentView === 'docker'}
-          <DockerView />
-        {:else if navigationStore.currentView === 'settings'}
-          <SettingsView />
+        {:else if loadedViews[navigationStore.currentView]}
+          {@const ActiveLazyView = loadedViews[navigationStore.currentView]}
+          {#if ActiveLazyView}
+            <ActiveLazyView />
+          {/if}
         {/if}
       </main>
     </div>

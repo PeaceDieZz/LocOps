@@ -6,7 +6,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(3);
 
 use parking_lot::RwLock;
 use sha2::{Digest, Sha256};
@@ -49,6 +51,7 @@ pub struct CaddyGatewayProvider {
     simulated_status: Option<GatewayStatus>,
     preserved_directives: RwLock<Vec<String>>,
     state: RwLock<CaddyProviderState>,
+    discovery_cache: RwLock<Option<(Instant, locops_core::domain::CaddyDiscoveryResult)>>,
 }
 
 impl Default for CaddyGatewayProvider {
@@ -93,6 +96,7 @@ impl CaddyGatewayProvider {
                 active_snapshot: initial_snapshot,
                 history: Vec::new(),
             }),
+            discovery_cache: RwLock::new(None),
         }
     }
 
@@ -126,6 +130,7 @@ impl CaddyGatewayProvider {
                 active_snapshot: initial_snapshot,
                 history: Vec::new(),
             }),
+            discovery_cache: RwLock::new(None),
         }
     }
 
@@ -173,6 +178,7 @@ impl CaddyGatewayProvider {
                 active_snapshot: initial_snapshot,
                 history: Vec::new(),
             }),
+            discovery_cache: RwLock::new(None),
         }
     }
 
@@ -241,26 +247,44 @@ impl CaddyGatewayProvider {
             .as_deref()
             .unwrap_or(DEFAULT_ADMIN_ENDPOINT);
         let bin = self.custom_binary_path.as_deref();
-        self.config_service
-            .apply_raw_config_payload(raw_content, format, bin, endpoint)
+        let res = self
+            .config_service
+            .apply_raw_config_payload(raw_content, format, bin, endpoint);
+        self.invalidate_discovery_cache();
+        res
     }
 
     /// Sets an explicit custom executable path override.
     pub fn set_binary_path(&mut self, path: Option<PathBuf>) {
         self.custom_binary_path = path;
+        self.invalidate_discovery_cache();
     }
 
     /// Sets an explicit Admin API endpoint override.
     pub fn set_admin_endpoint(&mut self, endpoint: Option<String>) {
         self.custom_admin_endpoint = endpoint;
+        self.invalidate_discovery_cache();
     }
 
-    /// Runs full host discovery and returns detailed CaddyDiscoveryResult.
+    /// Clears the cached discovery snapshot so the next discovery probe hits the host.
+    pub fn invalidate_discovery_cache(&self) {
+        *self.discovery_cache.write() = None;
+    }
+
+    /// Runs host discovery (using a short 3s TTL cache to avoid duplicate probes during startup)
+    /// and returns a detailed `CaddyDiscoveryResult`.
     pub fn discover_caddy(&self) -> locops_core::domain::CaddyDiscoveryResult {
-        self.discovery.discover(
+        if let Some((cached_at, ref cached)) = *self.discovery_cache.read() {
+            if cached_at.elapsed() < DISCOVERY_CACHE_TTL {
+                return cached.clone();
+            }
+        }
+        let fresh = self.discovery.discover(
             self.custom_binary_path.as_deref(),
             self.custom_admin_endpoint.as_deref(),
-        )
+        );
+        *self.discovery_cache.write() = Some((Instant::now(), fresh.clone()));
+        fresh
     }
 
     /// Starts Caddy background service via privileged helper.
@@ -269,7 +293,9 @@ impl CaddyGatewayProvider {
         helper: &dyn PrivilegedHelperPort,
         service_name: Option<&str>,
     ) -> Result<CaddyLifecycleOutcome, AppError> {
-        self.lifecycle.start(helper, service_name)
+        let res = self.lifecycle.start(helper, service_name);
+        self.invalidate_discovery_cache();
+        res
     }
 
     /// Stops Caddy background service via privileged helper.
@@ -278,7 +304,9 @@ impl CaddyGatewayProvider {
         helper: &dyn PrivilegedHelperPort,
         service_name: Option<&str>,
     ) -> Result<CaddyLifecycleOutcome, AppError> {
-        self.lifecycle.stop(helper, service_name)
+        let res = self.lifecycle.stop(helper, service_name);
+        self.invalidate_discovery_cache();
+        res
     }
 
     /// Restarts Caddy background service via privileged helper.
@@ -287,7 +315,9 @@ impl CaddyGatewayProvider {
         helper: &dyn PrivilegedHelperPort,
         service_name: Option<&str>,
     ) -> Result<CaddyLifecycleOutcome, AppError> {
-        self.lifecycle.restart(helper, service_name)
+        let res = self.lifecycle.restart(helper, service_name);
+        self.invalidate_discovery_cache();
+        res
     }
 
     /// Enables Caddy background service via privileged helper.
@@ -296,7 +326,9 @@ impl CaddyGatewayProvider {
         helper: &dyn PrivilegedHelperPort,
         service_name: Option<&str>,
     ) -> Result<CaddyLifecycleOutcome, AppError> {
-        self.lifecycle.enable(helper, service_name)
+        let res = self.lifecycle.enable(helper, service_name);
+        self.invalidate_discovery_cache();
+        res
     }
 
     /// Disables Caddy background service via privileged helper.
@@ -305,7 +337,9 @@ impl CaddyGatewayProvider {
         helper: &dyn PrivilegedHelperPort,
         service_name: Option<&str>,
     ) -> Result<CaddyLifecycleOutcome, AppError> {
-        self.lifecycle.disable(helper, service_name)
+        let res = self.lifecycle.disable(helper, service_name);
+        self.invalidate_discovery_cache();
+        res
     }
 
     /// Provisions bundled Caddy and registers the `locops-caddy` Windows service.
@@ -314,7 +348,9 @@ impl CaddyGatewayProvider {
         helper: &dyn PrivilegedHelperPort,
         auto_start: bool,
     ) -> Result<CaddyLifecycleOutcome, AppError> {
-        self.lifecycle.install_bundled_service(helper, auto_start)
+        let res = self.lifecycle.install_bundled_service(helper, auto_start);
+        self.invalidate_discovery_cache();
+        res
     }
 
     /// Removes an allowlisted Caddy service registration from the OS service manager.
@@ -323,7 +359,9 @@ impl CaddyGatewayProvider {
         helper: &dyn PrivilegedHelperPort,
         service_name: Option<&str>,
     ) -> Result<CaddyLifecycleOutcome, AppError> {
-        self.lifecycle.uninstall_service(helper, service_name)
+        let res = self.lifecycle.uninstall_service(helper, service_name);
+        self.invalidate_discovery_cache();
+        res
     }
 
     /// Removes LocOps-managed bundled Caddy directories cleanly.
@@ -331,7 +369,9 @@ impl CaddyGatewayProvider {
         &self,
         helper: &dyn PrivilegedHelperPort,
     ) -> Result<bool, AppError> {
-        self.lifecycle.remove_bundled_files(helper)
+        let res = self.lifecycle.remove_bundled_files(helper);
+        self.invalidate_discovery_cache();
+        res
     }
 
     /// Evaluates Caddy installation and service registration status.
@@ -476,7 +516,7 @@ impl CaddyGatewayProvider {
             ref mut active_snapshot,
         } = *state;
 
-        self.config_service.apply_with_custom_certs(
+        let res = self.config_service.apply_with_custom_certs(
             routes,
             &preserved,
             custom_certs,
@@ -484,7 +524,10 @@ impl CaddyGatewayProvider {
             bin,
             history,
             active_snapshot,
-        )
+        );
+        drop(state);
+        self.invalidate_discovery_cache();
+        res
     }
 
     /// Atomically applies candidate routes using in-memory `tls.certificates.load_pem` delivery.
@@ -506,7 +549,7 @@ impl CaddyGatewayProvider {
             ref mut active_snapshot,
         } = *state;
 
-        self.config_service.apply_with_custom_cert_pems(
+        let res = self.config_service.apply_with_custom_cert_pems(
             routes,
             &preserved,
             custom_cert_pems,
@@ -514,7 +557,10 @@ impl CaddyGatewayProvider {
             bin,
             history,
             active_snapshot,
-        )
+        );
+        drop(state);
+        self.invalidate_discovery_cache();
+        res
     }
 
     /// Queries live Caddy PKI local authority status or falls back to standard on-disk root.crt.
@@ -691,8 +737,12 @@ impl GatewayProviderPort for CaddyGatewayProvider {
             ref mut active_snapshot,
         } = *state;
 
-        self.config_service
-            .apply(routes, &preserved, endpoint, bin, history, active_snapshot)
+        let res =
+            self.config_service
+                .apply(routes, &preserved, endpoint, bin, history, active_snapshot);
+        drop(state);
+        self.invalidate_discovery_cache();
+        res
     }
 
     fn rollback(&self, snapshot_id: Option<&str>) -> Result<RollbackOutcome, AppError> {
@@ -708,8 +758,16 @@ impl GatewayProviderPort for CaddyGatewayProvider {
             ref mut active_snapshot,
         } = *state;
 
-        self.config_service
-            .rollback(endpoint, snapshot_id, &preserved, history, active_snapshot)
+        let res = self.config_service.rollback(
+            endpoint,
+            snapshot_id,
+            &preserved,
+            history,
+            active_snapshot,
+        );
+        drop(state);
+        self.invalidate_discovery_cache();
+        res
     }
 
     fn collect_diagnostics(&self) -> Result<GatewayDiagnostics, AppError> {
@@ -885,5 +943,21 @@ mod tests {
         assert!(!raw.contains("KEY_SECRET"));
         assert!(raw.contains("header_up Authorization \"[REDACTED]\""));
         assert!(raw.contains("header_down X-Public \"open-val\""));
+    }
+
+    #[test]
+    fn test_discover_caddy_uses_ttl_cache_and_invalidates() {
+        let provider = CaddyGatewayProvider::with_overrides(
+            Some(PathBuf::from("Z:\\non_existent_cached_caddy.exe")),
+            Some("http://127.0.0.1:29999".to_string()),
+        );
+        let first = provider.discover_caddy();
+        assert!(provider.discovery_cache.read().is_some());
+        let second = provider.discover_caddy();
+        assert_eq!(first.binary_path, second.binary_path);
+        assert_eq!(first.diagnostics, second.diagnostics);
+
+        provider.invalidate_discovery_cache();
+        assert!(provider.discovery_cache.read().is_none());
     }
 }

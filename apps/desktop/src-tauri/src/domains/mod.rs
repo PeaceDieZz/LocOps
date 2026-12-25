@@ -265,11 +265,16 @@ pub async fn domain_diagnose(
 
 #[cfg(not(test))]
 #[tauri::command]
-pub fn domain_inspect_hosts_file(
+pub async fn domain_inspect_hosts_file(
     domain: Option<String>,
-    hosts_file: tauri::State<NativeHostsFileReader>,
+    hosts_file: tauri::State<'_, NativeHostsFileReader>,
 ) -> Result<HostsFileInspection, AppError> {
-    handle_domain_inspect_hosts_file(&hosts_file, domain.as_deref())
+    let hosts_clone = hosts_file.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle_domain_inspect_hosts_file(&hosts_clone, domain.as_deref())
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("Failed joining hosts inspection task: {e}")))?
 }
 
 #[cfg(test)]

@@ -19,13 +19,18 @@ pub const DEFAULT_THEME_ID: &str = "locops-dark";
 
 /// Lists the theme catalog including all 21 built-in presets and validated user themes.
 #[tauri::command]
-pub fn theme_list_catalog(
+pub async fn theme_list_catalog(
     active_id: Option<String>,
     paths: State<'_, AppPaths>,
 ) -> Result<ThemeCatalog, AppError> {
+    let user_themes_dir = paths.user_themes_dir();
     let active = active_id.unwrap_or_else(|| DEFAULT_THEME_ID.to_string());
-    let scanned = build_theme_catalog(&paths.user_themes_dir(), &active);
-    Ok(scanned.catalog)
+    tauri::async_runtime::spawn_blocking(move || {
+        let scanned = build_theme_catalog(&user_themes_dir, &active);
+        Ok(scanned.catalog)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("Failed joining theme_list_catalog task: {e}")))?
 }
 
 fn collect_pack_tokens(pack: &model::ThemePack) -> HashMap<String, String> {
@@ -41,33 +46,43 @@ fn collect_pack_tokens(pack: &model::ThemePack) -> HashMap<String, String> {
 /// Retrieves complete color and radius token maps for every theme in the catalog in one call
 /// so instant hover previews have zero disk or IPC latency.
 #[tauri::command]
-pub fn theme_list_all_tokens(
+pub async fn theme_list_all_tokens(
     paths: State<'_, AppPaths>,
 ) -> Result<HashMap<String, HashMap<String, String>>, AppError> {
-    let scanned = build_theme_catalog(&paths.user_themes_dir(), DEFAULT_THEME_ID);
-    let mut map = HashMap::with_capacity(scanned.all_packs.len());
-    for (id, pack) in scanned.all_packs {
-        map.insert(id, collect_pack_tokens(&pack));
-    }
-    Ok(map)
+    let user_themes_dir = paths.user_themes_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let scanned = build_theme_catalog(&user_themes_dir, DEFAULT_THEME_ID);
+        let mut map = HashMap::with_capacity(scanned.all_packs.len());
+        for (id, pack) in scanned.all_packs {
+            map.insert(id, collect_pack_tokens(&pack));
+        }
+        Ok(map)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("Failed joining theme_list_all_tokens task: {e}")))?
 }
 
 /// Retrieves the complete token map (colors + optional radii) for a given theme ID.
 #[tauri::command]
-pub fn theme_get_tokens(
+pub async fn theme_get_tokens(
     id: String,
     paths: State<'_, AppPaths>,
 ) -> Result<HashMap<String, String>, AppError> {
-    let scanned = build_theme_catalog(&paths.user_themes_dir(), &id);
-    if let Some(pack) = scanned.all_packs.get(&id) {
-        Ok(collect_pack_tokens(pack))
-    } else {
-        Err(AppError::new(
-            ErrorCode::InternalError,
-            ErrorCategory::Internal,
-            format!("Theme with id '{id}' was not found in catalog."),
-        ))
-    }
+    let user_themes_dir = paths.user_themes_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let scanned = build_theme_catalog(&user_themes_dir, &id);
+        if let Some(pack) = scanned.all_packs.get(&id) {
+            Ok(collect_pack_tokens(pack))
+        } else {
+            Err(AppError::new(
+                ErrorCode::InternalError,
+                ErrorCategory::Internal,
+                format!("Theme with id '{id}' was not found in catalog."),
+            ))
+        }
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("Failed joining theme_get_tokens task: {e}")))?
 }
 
 /// Opens the user themes directory in the native file explorer.
@@ -306,7 +321,7 @@ mod tests {
 
         for preset in presets {
             assert!(
-                validator::validate_theme_pack(&preset, None).is_ok(),
+                validator::validate_theme_pack(preset, None).is_ok(),
                 "Preset '{}' failed validation",
                 preset.metadata.id
             );

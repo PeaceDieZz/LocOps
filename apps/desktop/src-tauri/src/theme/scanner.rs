@@ -91,9 +91,9 @@ pub fn build_theme_catalog(user_themes_dir: &Path, active_theme_id: &str) -> Sca
 
     // 1. Load built-in presets
     for preset in get_builtin_presets() {
-        let summary = extract_theme_summary(&preset, true);
+        let summary = extract_theme_summary(preset, true);
         builtin_ids.insert(preset.metadata.id.clone());
-        all_packs.insert(preset.metadata.id.clone(), preset);
+        all_packs.insert(preset.metadata.id.clone(), preset.clone());
         themes.push(summary);
     }
 

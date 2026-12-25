@@ -583,17 +583,23 @@ pub fn handle_settings_import_legacy(
 
 #[cfg(not(test))]
 #[tauri::command]
-pub fn settings_get(paths: State<'_, AppPaths>) -> Result<AppSettings, AppError> {
-    handle_settings_get(&paths)
+pub async fn settings_get(paths: State<'_, AppPaths>) -> Result<AppSettings, AppError> {
+    let paths_clone = paths.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || handle_settings_get(&paths_clone))
+        .await
+        .map_err(|e| AppError::internal(format!("Failed joining settings_get task: {e}")))?
 }
 
 #[cfg(not(test))]
 #[tauri::command]
-pub fn settings_update(
+pub async fn settings_update(
     settings: AppSettings,
     paths: State<'_, AppPaths>,
 ) -> Result<AppSettings, AppError> {
-    handle_settings_update(&paths, settings)
+    let paths_clone = paths.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || handle_settings_update(&paths_clone, settings))
+        .await
+        .map_err(|e| AppError::internal(format!("Failed joining settings_update task: {e}")))?
 }
 
 #[cfg(not(test))]

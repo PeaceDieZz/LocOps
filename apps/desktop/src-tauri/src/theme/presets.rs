@@ -2,6 +2,9 @@
 
 use super::model::{ThemeAppearance, ThemeMetadata, ThemePack};
 use std::collections::HashMap;
+use std::sync::OnceLock;
+
+static BUILTIN_PRESETS: OnceLock<Vec<ThemePack>> = OnceLock::new();
 
 fn create_preset(
     id: &str,
@@ -35,9 +38,11 @@ fn create_preset(
     }
 }
 
-/// Returns the complete list of 21 built-in curated theme presets.
-pub fn get_builtin_presets() -> Vec<ThemePack> {
-    vec![
+/// Returns the cached slice of 21 built-in curated theme presets.
+pub fn get_builtin_presets() -> &'static [ThemePack] {
+    BUILTIN_PRESETS
+        .get_or_init(|| {
+            vec![
         // 1. LocOps Dark (Default Dark — derived from the coral/magenta/indigo emblem)
         create_preset(
             "locops-dark",
@@ -963,4 +968,6 @@ pub fn get_builtin_presets() -> Vec<ThemePack> {
             ],
         ),
     ]
+        })
+        .as_slice()
 }

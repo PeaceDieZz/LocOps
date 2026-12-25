@@ -5,8 +5,10 @@ use locops_core::domain::app_error::{AppError, ErrorCategory, ErrorCode};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Component, Path};
+
+const LOG_TAIL_WINDOW_BYTES: u64 = 256 * 1024;
 
 fn is_reparse_or_symlink(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
@@ -153,8 +155,15 @@ pub fn read_recent_logs(log_dir: &Path, max_lines: Option<usize>) -> Result<Vec<
         )
     })?;
 
-    let reader = BufReader::new(file);
-    let mut ring = VecDeque::with_capacity(limit);
+    let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut reader = BufReader::new(file);
+    if file_len > LOG_TAIL_WINDOW_BYTES {
+        let _ = reader.seek(SeekFrom::End(-(LOG_TAIL_WINDOW_BYTES as i64)));
+        let mut partial_first_line = String::new();
+        let _ = reader.read_line(&mut partial_first_line);
+    }
+
+    let mut ring: VecDeque<String> = VecDeque::with_capacity(limit);
     let mut in_private_key_block = false;
 
     for line_result in reader.lines() {
@@ -164,6 +173,26 @@ pub fn read_recent_logs(log_dir: &Path, max_lines: Option<usize>) -> Result<Vec<
                     if line.contains("-----END ") && line.contains("PRIVATE KEY-----") {
                         in_private_key_block = false;
                     }
+                    continue;
+                }
+
+                // If tail-seek landed mid-PEM block, scrub any preceding body lines back to the
+                // previous spaced log entry and emit a redaction marker.
+                if line.contains("-----END ")
+                    && line.contains("PRIVATE KEY-----")
+                    && !line.contains("-----BEGIN ")
+                {
+                    while let Some(prev) = ring.back() {
+                        if !prev.is_empty() && !prev.contains(' ') && !prev.contains('\t') {
+                            ring.pop_back();
+                        } else {
+                            break;
+                        }
+                    }
+                    if ring.len() == limit {
+                        ring.pop_front();
+                    }
+                    ring.push_back("[REDACTED_PRIVATE_KEY]".to_string());
                     continue;
                 }
 
@@ -282,5 +311,34 @@ mod tests {
         assert!(!is_safe_single_filename("sub/locops.log"));
         assert!(!is_safe_single_filename("sub\\locops.log"));
         assert!(!is_safe_single_filename(".."));
+    }
+
+    #[test]
+    fn test_read_recent_logs_seeks_tail_on_large_files_and_redacts_split_pem() {
+        let dir = tempdir().unwrap();
+        let log_file = dir.path().join("locops.log.2026-12-25");
+        let mut f = File::create(&log_file).unwrap();
+        for i in 0..6000 {
+            writeln!(
+                f,
+                "2026-12-25T00:00:00Z INFO filler entry line number {i:05} padding payload"
+            )
+            .unwrap();
+        }
+        writeln!(f, "2026-12-25T00:00:01Z INFO before split pem").unwrap();
+        writeln!(f, "-----BEGIN PRIVATE KEY-----").unwrap();
+        writeln!(f, "SECRET_TAIL_BODY_1").unwrap();
+        writeln!(f, "SECRET_TAIL_BODY_2").unwrap();
+        writeln!(f, "-----END PRIVATE KEY-----").unwrap();
+        writeln!(f, "2026-12-25T00:00:02Z INFO final tail line").unwrap();
+        drop(f);
+
+        assert!(std::fs::metadata(&log_file).unwrap().len() > LOG_TAIL_WINDOW_BYTES);
+        let lines = read_recent_logs(dir.path(), Some(5)).unwrap();
+        let joined = lines.join("\n");
+        assert!(!joined.contains("SECRET_TAIL_BODY_1"));
+        assert!(!joined.contains("SECRET_TAIL_BODY_2"));
+        assert!(joined.contains("[REDACTED_PRIVATE_KEY]"));
+        assert!(joined.contains("final tail line"));
     }
 }
