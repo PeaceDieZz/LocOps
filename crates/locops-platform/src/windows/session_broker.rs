@@ -26,14 +26,20 @@ use windows_sys::Win32::Foundation::{
     WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, TerminateProcess, WaitForSingleObject,
+    GetExitCodeProcess, GetProcessId, TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use zeroize::Zeroizing;
 
 use crate::helper::framing::{read_response, write_request};
-use crate::helper::{generate_session_token, resolve_colocated_helper_binary};
+use crate::helper::{
+    generate_session_token, resolve_colocated_helper_binary, OutOfProcessHelperClient,
+};
+use crate::windows::security::{
+    ensure_no_reparse_points, known_system32_dir, verify_named_pipe_server_pid,
+    write_restricted_file_current_user,
+};
 
 const SESSION_IDLE_TIMEOUT_SECS: u64 = 900;
 const PIPE_SPAWN_TIMEOUT: Duration = Duration::from_secs(15);
@@ -92,6 +98,15 @@ struct TokenFileGuard(PathBuf);
 
 impl Drop for TokenFileGuard {
     fn drop(&mut self) {
+        if let Ok(meta) = std::fs::symlink_metadata(&self.0) {
+            if meta.file_type().is_file() && !meta.file_type().is_symlink() {
+                if let Ok(mut f) = OpenOptions::new().write(true).open(&self.0) {
+                    let zeros = vec![0u8; meta.len().min(4096) as usize];
+                    let _ = f.write_all(&zeros);
+                    let _ = f.sync_all();
+                }
+            }
+        }
         let _ = std::fs::remove_file(&self.0);
     }
 }
@@ -99,6 +114,7 @@ impl Drop for TokenFileGuard {
 struct ActiveSession {
     pipe_name: String,
     session_token: Zeroizing<String>,
+    server_pid: u32,
     process: Option<OwnedProcessHandle>,
 }
 
@@ -172,6 +188,7 @@ impl ElevatedSessionBroker {
                 match Self::connect_and_transact(
                     &session.pipe_name,
                     session.session_token.as_str(),
+                    session.server_pid,
                     operation.clone(),
                 ) {
                     Ok(resp) => return Ok(resp),
@@ -213,6 +230,7 @@ impl ElevatedSessionBroker {
     fn connect_and_transact(
         pipe_name: &str,
         session_token: &str,
+        expected_server_pid: u32,
         operation: PrivilegedOperation,
     ) -> Result<PrivilegedResponse, HelperError> {
         let deadline = Instant::now() + PIPE_REUSE_CONNECT_TIMEOUT;
@@ -239,6 +257,13 @@ impl ElevatedSessionBroker {
                 }
             }
         };
+
+        verify_named_pipe_server_pid(&pipe, expected_server_pid).map_err(|e| {
+            HelperError::new(
+                HelperErrorCode::UnauthorizedCaller,
+                format!("Session pipe server PID verification failed: {e}"),
+            )
+        })?;
 
         Self::send_and_receive(&mut pipe, session_token, operation)
     }
@@ -304,15 +329,9 @@ impl ElevatedSessionBroker {
         helper_bin: &Path,
         operation: PrivilegedOperation,
     ) -> Result<(ActiveSession, PrivilegedResponse), HelperError> {
-        if !helper_bin.is_absolute() || !helper_bin.is_file() {
-            return Err(HelperError::new(
-                HelperErrorCode::ExecutionFailed,
-                format!(
-                    "Helper binary '{}' must exist as a regular file at an absolute path",
-                    helper_bin.display()
-                ),
-            ));
-        }
+        OutOfProcessHelperClient::new(helper_bin)
+            .validate_helper_binary()
+            .map_err(|e| Self::map_app_error_to_helper(&e))?;
 
         // `ShellExecuteExW` expects an STA COM apartment when called from worker threads.
         // SAFETY: Standard STA initialization on current thread matched by `StaComGuard`.
@@ -333,6 +352,15 @@ impl ElevatedSessionBroker {
             .join("LocOps")
             .join("runtime");
 
+        ensure_no_reparse_points(&runtime_dir).map_err(|msg| {
+            HelperError::new(
+                HelperErrorCode::ExecutionFailed,
+                format!(
+                    "Refusing runtime directory '{}': {msg}",
+                    runtime_dir.display()
+                ),
+            )
+        })?;
         std::fs::create_dir_all(&runtime_dir).map_err(|e| {
             HelperError::new(
                 HelperErrorCode::ExecutionFailed,
@@ -346,30 +374,15 @@ impl ElevatedSessionBroker {
         let session_id = Uuid::new_v4().simple().to_string();
         let session_token = Zeroizing::new(generate_session_token());
         let token_path = runtime_dir.join(format!("helper-session-{session_id}.tok"));
-        {
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&token_path)
-                .map_err(|e| {
-                    HelperError::new(
-                        HelperErrorCode::ExecutionFailed,
-                        format!(
-                            "Failed creating helper token file '{}': {e}",
-                            token_path.display()
-                        ),
-                    )
-                })?;
-            f.write_all(session_token.as_bytes()).map_err(|e| {
-                HelperError::new(
-                    HelperErrorCode::ExecutionFailed,
-                    format!(
-                        "Failed writing helper token file '{}': {e}",
-                        token_path.display()
-                    ),
-                )
-            })?;
-        }
+        write_restricted_file_current_user(&token_path, session_token.as_bytes()).map_err(|e| {
+            HelperError::new(
+                HelperErrorCode::ExecutionFailed,
+                format!(
+                    "Failed creating restricted helper token file '{}': {e}",
+                    token_path.display()
+                ),
+            )
+        })?;
         let _token_guard = TokenFileGuard(token_path.clone());
 
         let pipe_name = format!(r"\\.\pipe\locops-helper-sess-{session_id}");
@@ -386,13 +399,14 @@ impl ElevatedSessionBroker {
             |s: &str| -> Vec<u16> { OsStr::new(s).encode_wide().chain(Some(0)).collect() };
         tracing::info!(
             helper_binary = %helper_bin.display(),
-            pipe_name = %pipe_name,
             "Launching session-scoped elevated locops-helper via ShellExecuteExW(runas)"
         );
 
+        let system32_dir = known_system32_dir();
         let verb_w = to_wide("runas");
         let file_w = to_wide(&helper_bin.to_string_lossy());
         let params_w = to_wide(&params);
+        let dir_w = to_wide(&system32_dir.to_string_lossy());
 
         let h_process = {
             // SAFETY: Zeroed `SHELLEXECUTEINFOW` with valid NUL-terminated UTF-16 pointers and
@@ -403,10 +417,13 @@ impl ElevatedSessionBroker {
             sei.lpVerb = verb_w.as_ptr();
             sei.lpFile = file_w.as_ptr();
             sei.lpParameters = params_w.as_ptr();
+            sei.lpDirectory = dir_w.as_ptr();
             sei.nShow = SW_HIDE;
 
+            // SAFETY: All string pointers in `sei` remain valid for the synchronous `ShellExecuteExW` call.
             let ok = unsafe { ShellExecuteExW(&mut sei) };
             if ok == 0 {
+                // SAFETY: Reading thread-local Win32 last error immediately after failure.
                 let err = unsafe { GetLastError() };
                 if err == ERROR_CANCELLED {
                     tracing::warn!("Windows UAC elevation prompt was cancelled by user");
@@ -425,6 +442,21 @@ impl ElevatedSessionBroker {
         };
 
         let process_guard = (!h_process.is_null()).then_some(OwnedProcessHandle(h_process));
+        // SAFETY: `h_process` is either null or a valid child process handle from `ShellExecuteExW`.
+        let server_pid = if h_process.is_null() {
+            0
+        } else {
+            unsafe { GetProcessId(h_process) }
+        };
+        if server_pid == 0 {
+            if let Some(ref proc_handle) = process_guard {
+                proc_handle.terminate_quietly();
+            }
+            return Err(HelperError::new(
+                HelperErrorCode::ExecutionFailed,
+                "Elevated helper launch did not return a verifiable server PID",
+            ));
+        }
 
         let deadline = Instant::now() + PIPE_SPAWN_TIMEOUT;
         let mut pipe = loop {
@@ -456,9 +488,7 @@ impl ElevatedSessionBroker {
                         }
                         return Err(HelperError::new(
                             HelperErrorCode::ExecutionFailed,
-                            format!(
-                                "Timed out waiting for elevated session helper pipe '{pipe_name}'"
-                            ),
+                            "Timed out waiting for elevated session helper pipe",
                         ));
                     }
                     std::thread::sleep(Duration::from_millis(25));
@@ -469,18 +499,27 @@ impl ElevatedSessionBroker {
                     }
                     return Err(HelperError::new(
                         HelperErrorCode::ExecutionFailed,
-                        format!(
-                            "Failed connecting to elevated session helper pipe '{pipe_name}': {e}"
-                        ),
+                        format!("Failed connecting to elevated session helper pipe: {e}"),
                     ));
                 }
             }
         };
 
+        if let Err(err) = verify_named_pipe_server_pid(&pipe, server_pid) {
+            if let Some(ref proc_handle) = process_guard {
+                proc_handle.terminate_quietly();
+            }
+            return Err(HelperError::new(
+                HelperErrorCode::UnauthorizedCaller,
+                format!("Elevated helper pipe ownership verification failed: {err}"),
+            ));
+        }
+
         let resp = Self::send_and_receive(&mut pipe, session_token.as_str(), operation)?;
         let session = ActiveSession {
             pipe_name,
             session_token,
+            server_pid,
             process: process_guard,
         };
         Ok((session, resp))

@@ -16,10 +16,73 @@ use zeroize::Zeroizing;
 
 const MAX_TOKEN_FILE_BYTES: usize = 1024;
 
-/// Safely reads a one-shot session token from `--token-file` (rejecting symlinks,
-/// non-regular files, overly permissive Unix modes, and files > 1 KiB) or from `LOCOPS_HELPER_TOKEN`.
+/// Checks whether a connecting/parent `caller_exe` path is authorized to invoke `helper_exe`.
+///
+/// In release builds (`allow_debug_test_runners == false`), strictly requires `caller_exe`
+/// to be `locops-desktop(.exe)` or `locops(.exe)` located in the exact same directory as `helper_exe`.
+/// In debug/test builds (`allow_debug_test_runners == true`), additionally permits Cargo test
+/// runner binaries in `<helper_dir>/deps/`.
+#[must_use]
+pub fn is_allowed_caller_image_path(
+    caller_exe: &Path,
+    helper_exe: &Path,
+    allow_debug_test_runners: bool,
+) -> bool {
+    let Some(helper_dir) = helper_exe.parent() else {
+        return false;
+    };
+    let Some(caller_dir) = caller_exe.parent() else {
+        return false;
+    };
+    let Some(caller_name) = caller_exe.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+
+    let same_dir = if cfg!(windows) {
+        caller_dir
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&helper_dir.to_string_lossy())
+    } else {
+        caller_dir == helper_dir
+    };
+
+    if same_dir {
+        let allowed_desktop = if cfg!(windows) {
+            caller_name.eq_ignore_ascii_case("locops-desktop.exe")
+                || caller_name.eq_ignore_ascii_case("locops.exe")
+        } else {
+            caller_name == "locops-desktop" || caller_name == "locops"
+        };
+        if allowed_desktop {
+            return true;
+        }
+    }
+
+    if allow_debug_test_runners {
+        let deps_dir = helper_dir.join("deps");
+        let in_deps = if cfg!(windows) {
+            caller_dir
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&deps_dir.to_string_lossy())
+        } else {
+            caller_dir == deps_dir
+        };
+        if in_deps {
+            return true;
+        }
+    }
+
+    false
+}
+
+/// Safely reads a one-shot session token from `--token-file` (rejecting symlinks/reparse points,
+/// non-regular files, overly permissive Unix modes, and files > 1 KiB), zero-overwrites it before
+/// deletion, or falls back to `LOCOPS_HELPER_TOKEN`.
 pub fn read_and_consume_token(token_file: Option<&Path>) -> Result<Zeroizing<String>, String> {
     if let Some(path) = token_file {
+        #[cfg(target_os = "windows")]
+        locops_platform::windows::security::ensure_no_reparse_points(path)?;
+
         let meta = fs::symlink_metadata(path)
             .map_err(|e| format!("Failed inspecting token file '{}': {e}", path.display()))?;
         if meta.file_type().is_symlink() || !meta.file_type().is_file() {
@@ -42,6 +105,12 @@ pub fn read_and_consume_token(token_file: Option<&Path>) -> Result<Zeroizing<Str
 
         let mut opts = OpenOptions::new();
         opts.read(true);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_FLAG_OPEN_REPARSE_POINT prevents traversing reparse points if swapped after metadata check
+            opts.custom_flags(0x0020_0000);
+        }
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -80,6 +149,14 @@ pub fn read_and_consume_token(token_file: Option<&Path>) -> Result<Zeroizing<Str
             Zeroizing::new(String::from_utf8(buf.to_vec()).map_err(|_| {
                 format!("Token file '{}' must contain valid UTF-8", path.display())
             })?);
+
+        // Zero-overwrite token file before unlinking
+        if let Ok(mut wfile) = OpenOptions::new().write(true).open(path) {
+            use std::io::Write;
+            let zeros = vec![0u8; open_meta.len().min(MAX_TOKEN_FILE_BYTES as u64) as usize];
+            let _ = wfile.write_all(&zeros);
+            let _ = wfile.sync_all();
+        }
         let _ = fs::remove_file(path);
 
         let trimmed = raw_str.trim().to_string();
@@ -200,5 +277,32 @@ impl HelperServer {
                 HelperError::new(HelperErrorCode::ExecutionFailed, err.message),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn test_caller_image_path_verification() {
+        let helper = PathBuf::from(r"C:\Program Files\LocOps\locops-helper.exe");
+        let desktop = PathBuf::from(r"C:\Program Files\LocOps\locops-desktop.exe");
+        let third_party = PathBuf::from(r"C:\Users\Alice\evil.exe");
+        let sibling_other = PathBuf::from(r"C:\Program Files\LocOps\uninstall.exe");
+        let imposter_dir = PathBuf::from(r"C:\Temp\locops-desktop.exe");
+        let debug_test = PathBuf::from(r"C:\Program Files\LocOps\deps\helper_ipc_tests-123.exe");
+
+        assert!(is_allowed_caller_image_path(&desktop, &helper, false));
+        assert!(!is_allowed_caller_image_path(&third_party, &helper, false));
+        assert!(!is_allowed_caller_image_path(
+            &sibling_other,
+            &helper,
+            false
+        ));
+        assert!(!is_allowed_caller_image_path(&imposter_dir, &helper, false));
+        assert!(!is_allowed_caller_image_path(&debug_test, &helper, false));
+        assert!(is_allowed_caller_image_path(&debug_test, &helper, true));
     }
 }

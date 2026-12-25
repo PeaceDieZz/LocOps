@@ -386,8 +386,88 @@ fn uninstall_windows_ca_trust(ca_root_pem: &str) -> Result<(), AppError> {
     }
 }
 
+fn is_forbidden_temp_executable_path(path: &std::path::Path) -> bool {
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    lower.contains("/tmp/")
+        || lower.contains("\\tmp\\")
+        || lower.contains("/var/tmp/")
+        || lower.contains("\\temp\\")
+        || lower.contains("\\appdata\\local\\temp\\")
+}
+
+fn is_safe_caddy_candidate(path: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return false;
+    }
+    if is_forbidden_temp_executable_path(path) {
+        return false;
+    }
+    #[cfg(windows)]
+    if crate::windows::security::ensure_no_reparse_points(path).is_err() {
+        return false;
+    }
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if cfg!(windows) {
+        name.eq_ignore_ascii_case("caddy.exe")
+    } else {
+        name == "caddy"
+    }
+}
+
+fn resolve_verified_caddy_executable() -> Result<std::path::PathBuf, AppError> {
+    #[cfg(windows)]
+    {
+        let mut candidates =
+            vec![crate::windows::service_manager::managed_caddy_system_dir().join("caddy.exe")];
+        for dir in crate::windows::service_manager::bundled_caddy_candidate_dirs() {
+            candidates.push(dir.join("caddy.exe"));
+        }
+        if let Some(paths) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&paths) {
+                candidates.push(dir.join("caddy.exe"));
+            }
+        }
+        for candidate in candidates {
+            if is_safe_caddy_candidate(&candidate) {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let mut candidates = vec![
+            std::path::PathBuf::from("/usr/bin/caddy"),
+            std::path::PathBuf::from("/usr/sbin/caddy"),
+            std::path::PathBuf::from("/usr/local/bin/caddy"),
+            std::path::PathBuf::from("/usr/local/sbin/caddy"),
+            std::path::PathBuf::from("/opt/caddy/caddy"),
+        ];
+        if let Some(paths) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&paths) {
+                candidates.push(dir.join("caddy"));
+            }
+        }
+        for candidate in candidates {
+            if is_safe_caddy_candidate(&candidate) {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    Err(AppError::platform(
+        "No verified non-temporary Caddy executable was found on PATH or in managed directories",
+    ))
+}
+
 fn run_caddy_trust_command(subcommand: &str) -> Result<std::process::Output, AppError> {
-    let mut cmd = Command::new("caddy");
+    let caddy_bin = resolve_verified_caddy_executable()?;
+    let mut cmd = Command::new(&caddy_bin);
     cmd.arg(subcommand);
     #[cfg(windows)]
     {

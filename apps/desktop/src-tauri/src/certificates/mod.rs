@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::io::{Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
+#[cfg(not(target_os = "windows"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(not(test))]
 use std::sync::Arc;
@@ -50,6 +51,7 @@ impl Drop for ImportCertificatePayload {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn current_epoch_s() -> i64 {
@@ -306,16 +308,15 @@ fn write_restricted_key_file(path: &Path, bytes: &[u8]) -> Result<(), AppError> 
         })?;
     }
 
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let stem = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("runtime");
-    let tmp_path = parent.join(format!(".{stem}.{}.{seq}.tmp", std::process::id()));
-
     #[cfg(unix)]
     {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let stem = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("runtime");
+        let tmp_path = parent.join(format!(".{stem}.{}.{seq}.tmp", std::process::id()));
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create_new(true).mode(0o600);
         #[cfg(target_os = "linux")]
@@ -344,10 +345,36 @@ fn write_restricted_key_file(path: &Path, bytes: &[u8]) -> Result<(), AppError> 
                 tmp_path.display()
             )));
         }
+
+        std::fs::rename(&tmp_path, path).map_err(|e| {
+            scrub_and_remove_file(&tmp_path);
+            AppError::platform(format!(
+                "Failed atomically committing runtime key file '{}': {e}",
+                path.display()
+            ))
+        })
     }
 
-    #[cfg(not(unix))]
+    #[cfg(target_os = "windows")]
     {
+        locops_platform::windows::security::write_restricted_file_current_user(path, bytes).map_err(
+            |e| {
+                AppError::platform(format!(
+                    "Failed securing runtime TLS key '{}': {e}",
+                    path.display()
+                ))
+            },
+        )
+    }
+
+    #[cfg(all(not(unix), not(target_os = "windows")))]
+    {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let stem = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("runtime");
+        let tmp_path = parent.join(format!(".{stem}.{}.{seq}.tmp", std::process::id()));
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -367,58 +394,14 @@ fn write_restricted_key_file(path: &Path, bytes: &[u8]) -> Result<(), AppError> 
             )));
         }
         drop(file);
-
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            use std::process::Command;
-
-            let tmp_str = tmp_path.to_string_lossy().to_string();
-            let username = std::env::var("USERNAME").unwrap_or_default();
-            let mut cmd = Command::new("icacls.exe");
-            cmd.creation_flags(0x0800_0000);
-            let mut args = vec![
-                tmp_str.as_str(),
-                "/inheritance:r",
-                "/grant:r",
-                "SYSTEM:(F)",
-                "/grant",
-                "Administrators:(F)",
-            ];
-            let user_grant = if !username.is_empty() {
-                format!("{username}:(F)")
-            } else {
-                String::new()
-            };
-            if !user_grant.is_empty() {
-                args.push("/grant");
-                args.push(user_grant.as_str());
-            }
-            let output = cmd.args(&args).output().map_err(|e| {
-                scrub_and_remove_file(&tmp_path);
-                AppError::platform(format!(
-                    "Failed invoking icacls.exe on '{}': {e}",
-                    tmp_path.display()
-                ))
-            })?;
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                scrub_and_remove_file(&tmp_path);
-                return Err(AppError::platform(format!(
-                    "icacls.exe failed securing '{}': {stderr}",
-                    tmp_path.display()
-                )));
-            }
-        }
+        std::fs::rename(&tmp_path, path).map_err(|e| {
+            scrub_and_remove_file(&tmp_path);
+            AppError::platform(format!(
+                "Failed atomically committing runtime key file '{}': {e}",
+                path.display()
+            ))
+        })
     }
-
-    std::fs::rename(&tmp_path, path).map_err(|e| {
-        scrub_and_remove_file(&tmp_path);
-        AppError::platform(format!(
-            "Failed atomically committing runtime key file '{}': {e}",
-            path.display()
-        ))
-    })
 }
 
 /// Computes the runtime key path without touching disk (used for Caddyfile previews).

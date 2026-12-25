@@ -35,6 +35,7 @@ pub mod firewall_manager;
 pub mod helper_adapter;
 pub mod notifications;
 pub mod secret_delivery;
+pub mod security;
 pub mod service_manager;
 pub mod session_broker;
 

@@ -88,7 +88,7 @@ impl OutOfProcessHelperClient {
         &self.helper_binary
     }
 
-    fn validate_helper_binary(&self) -> Result<(), AppError> {
+    pub(crate) fn validate_helper_binary(&self) -> Result<(), AppError> {
         if !self.helper_binary.is_absolute() {
             return Err(AppError::validation(format!(
                 "locops-helper binary path must be absolute: '{}'",
@@ -133,6 +133,10 @@ impl OutOfProcessHelperClient {
                 self.helper_binary.display()
             )));
         }
+
+        #[cfg(target_os = "windows")]
+        crate::windows::security::ensure_no_reparse_points(&self.helper_binary)
+            .map_err(AppError::validation)?;
 
         Ok(())
     }
@@ -286,7 +290,7 @@ impl OutOfProcessHelperClient {
             WAIT_OBJECT_0,
         };
         use windows_sys::Win32::System::Threading::{
-            GetExitCodeProcess, TerminateProcess, WaitForSingleObject,
+            GetExitCodeProcess, GetProcessId, TerminateProcess, WaitForSingleObject,
         };
         use windows_sys::Win32::UI::Shell::{
             ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
@@ -323,6 +327,15 @@ impl OutOfProcessHelperClient {
         struct TokenFileGuard(PathBuf);
         impl Drop for TokenFileGuard {
             fn drop(&mut self) {
+                if let Ok(meta) = std::fs::symlink_metadata(&self.0) {
+                    if meta.file_type().is_file() && !meta.file_type().is_symlink() {
+                        if let Ok(mut f) = OpenOptions::new().write(true).open(&self.0) {
+                            let zeros = vec![0u8; meta.len().min(4096) as usize];
+                            let _ = f.write_all(&zeros);
+                            let _ = f.sync_all();
+                        }
+                    }
+                }
                 let _ = std::fs::remove_file(&self.0);
             }
         }
@@ -338,6 +351,8 @@ impl OutOfProcessHelperClient {
             .join("LocOps")
             .join("runtime");
 
+        crate::windows::security::ensure_no_reparse_points(&runtime_dir)
+            .map_err(AppError::validation)?;
         std::fs::create_dir_all(&runtime_dir).map_err(|e| {
             AppError::platform(format!(
                 "Failed preparing runtime directory '{}': {e}",
@@ -347,25 +362,16 @@ impl OutOfProcessHelperClient {
 
         let invocation_id = Uuid::new_v4().simple().to_string();
         let token_path = runtime_dir.join(format!("helper-token-{invocation_id}.tok"));
-        {
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&token_path)
-                .map_err(|e| {
-                    AppError::platform(format!(
-                        "Failed creating helper token file '{}': {e}",
-                        token_path.display()
-                    ))
-                })?;
-            f.write_all(request.caller.session_token.as_bytes())
-                .map_err(|e| {
-                    AppError::platform(format!(
-                        "Failed writing helper token file '{}': {e}",
-                        token_path.display()
-                    ))
-                })?;
-        }
+        crate::windows::security::write_restricted_file_current_user(
+            &token_path,
+            request.caller.session_token.as_bytes(),
+        )
+        .map_err(|e| {
+            AppError::platform(format!(
+                "Failed creating restricted helper token file '{}': {e}",
+                token_path.display()
+            ))
+        })?;
         let _token_guard = TokenFileGuard(token_path.clone());
 
         let pipe_name = format!(r"\\.\pipe\locops-helper-{invocation_id}");
@@ -381,13 +387,14 @@ impl OutOfProcessHelperClient {
             |s: &str| -> Vec<u16> { OsStr::new(s).encode_wide().chain(Some(0)).collect() };
         tracing::info!(
             helper_binary = %self.helper_binary.display(),
-            pipe_name = %pipe_name,
             request_id = %request.id,
             "Launching elevated locops-helper via ShellExecuteExW(runas)"
         );
+        let system32_dir = crate::windows::security::known_system32_dir();
         let verb_w = to_wide("runas");
         let file_w = to_wide(&self.helper_binary.to_string_lossy());
         let params_w = to_wide(&params);
+        let dir_w = to_wide(&system32_dir.to_string_lossy());
 
         let h_process = {
             // SAFETY: `sei` is zero-initialized with valid `cbSize` and NUL-terminated UTF-16 pointers.
@@ -398,6 +405,7 @@ impl OutOfProcessHelperClient {
             sei.lpVerb = verb_w.as_ptr();
             sei.lpFile = file_w.as_ptr();
             sei.lpParameters = params_w.as_ptr();
+            sei.lpDirectory = dir_w.as_ptr();
             sei.nShow = SW_HIDE;
 
             let ok = unsafe { ShellExecuteExW(&mut sei) };
@@ -427,6 +435,17 @@ impl OutOfProcessHelperClient {
             }
         }
         let process_guard = ProcessHandleGuard(h_process);
+        // SAFETY: `process_guard.0` is null or a valid child process handle from `ShellExecuteExW`.
+        let server_pid = if process_guard.0.is_null() {
+            0
+        } else {
+            unsafe { GetProcessId(process_guard.0) }
+        };
+        if server_pid == 0 {
+            return Err(AppError::platform(
+                "Elevated helper launch did not return a verifiable server PID",
+            ));
+        }
 
         let deadline = Instant::now() + HELPER_STDIO_TIMEOUT;
         let mut pipe = loop {
@@ -454,10 +473,10 @@ impl OutOfProcessHelperClient {
                             // SAFETY: Terminate timed-out elevated helper before returning error.
                             unsafe { TerminateProcess(process_guard.0, 1) };
                         }
-                        tracing::warn!(pipe_name = %pipe_name, "Timed out waiting for elevated locops-helper pipe");
-                        return Err(AppError::platform(format!(
-                            "Timed out waiting for elevated locops-helper pipe '{pipe_name}'"
-                        )));
+                        tracing::warn!("Timed out waiting for elevated locops-helper pipe");
+                        return Err(AppError::platform(
+                            "Timed out waiting for elevated locops-helper pipe",
+                        ));
                     }
                     std::thread::sleep(Duration::from_millis(25));
                 }
@@ -466,13 +485,24 @@ impl OutOfProcessHelperClient {
                         // SAFETY: Prevent orphan elevated helper if pipe connection fails.
                         unsafe { TerminateProcess(process_guard.0, 1) };
                     }
-                    tracing::warn!(pipe_name = %pipe_name, error = %e, "Failed connecting to elevated locops-helper pipe");
+                    tracing::warn!(error = %e, "Failed connecting to elevated locops-helper pipe");
                     return Err(AppError::platform(format!(
-                        "Failed connecting to elevated locops-helper pipe '{pipe_name}': {e}"
+                        "Failed connecting to elevated locops-helper pipe: {e}"
                     )));
                 }
             }
         };
+
+        if let Err(err) = crate::windows::security::verify_named_pipe_server_pid(&pipe, server_pid)
+        {
+            if !process_guard.0.is_null() {
+                // SAFETY: Terminate unexpected helper on pipe ownership mismatch.
+                unsafe { TerminateProcess(process_guard.0, 1) };
+            }
+            return Err(AppError::permission_denied(format!(
+                "Elevated helper pipe ownership verification failed: {err}"
+            )));
+        }
 
         write_request(&mut pipe, request).map_err(|e| {
             AppError::platform(format!(

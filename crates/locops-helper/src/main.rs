@@ -108,8 +108,41 @@ fn parse_args() -> Result<CliConfig, String> {
     parse_args_from(std::env::args().skip(1))
 }
 
+fn verify_expected_caller_image(expected_pid: u32) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let helper_exe = std::env::current_exe()
+            .map_err(|e| format!("Failed resolving current helper binary path: {e}"))?;
+        let caller_exe = locops_platform::windows::security::query_process_image_path(expected_pid)
+            .map_err(|e| {
+                format!("Failed resolving caller image path for PID {expected_pid}: {e}")
+            })?;
+        let helper_canon = std::fs::canonicalize(&helper_exe).unwrap_or(helper_exe);
+        let caller_canon = std::fs::canonicalize(&caller_exe).unwrap_or(caller_exe);
+        if !locops_helper::is_allowed_caller_image_path(
+            &caller_canon,
+            &helper_canon,
+            cfg!(debug_assertions),
+        ) {
+            return Err(format!(
+                "Caller binary '{}' is not authorized to invoke elevated locops-helper '{}'",
+                caller_canon.display(),
+                helper_canon.display()
+            ));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = expected_pid;
+    }
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let cfg = parse_args()?;
+    if matches!(cfg.mode, Mode::Pipe(_) | Mode::SessionPipe(_)) {
+        verify_expected_caller_image(cfg.expected_pid)?;
+    }
     let token = read_and_consume_token(cfg.token_file.as_deref())?;
     let server = HelperServer::new(token.as_str(), Some(cfg.expected_pid))
         .map_err(|e| format!("Failed initializing HelperServer: {}", e.message))?;
@@ -206,6 +239,9 @@ fn run() -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "windows")]
+    locops_platform::windows::security::harden_dll_search_path();
+
     if let Err(err) = run() {
         eprintln!("locops-helper error: {err}");
         return ExitCode::FAILURE;

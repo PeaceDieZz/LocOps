@@ -399,69 +399,202 @@ impl EncryptedFileVault {
         }
         #[cfg(not(unix))]
         {
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
-                .map_err(|e| {
-                    AppError::platform(format!(
-                        "Failed to create vault file {}: {e}",
-                        path.display()
-                    ))
-                })?;
-            file.write_all(bytes).map_err(|e| {
-                AppError::platform(format!("Failed writing vault file {}: {e}", path.display()))
-            })?;
-            file.sync_all().map_err(|e| {
-                AppError::platform(format!("Failed syncing vault file {}: {e}", path.display()))
-            })?;
-            drop(file);
-
             #[cfg(target_os = "windows")]
             {
-                use std::os::windows::process::CommandExt;
-                use std::process::Command;
-
-                let path_str = path.to_string_lossy().to_string();
-                let username = std::env::var("USERNAME").unwrap_or_default();
-                let mut cmd = Command::new("icacls.exe");
-                cmd.creation_flags(0x0800_0000);
-                let mut args = vec![
-                    path_str.as_str(),
-                    "/inheritance:r",
-                    "/grant:r",
-                    "SYSTEM:(F)",
-                    "/grant",
-                    "Administrators:(F)",
-                ];
-                let user_grant = if !username.is_empty() {
-                    format!("{username}:(F)")
-                } else {
-                    String::new()
-                };
-                if !user_grant.is_empty() {
-                    args.push("/grant");
-                    args.push(user_grant.as_str());
-                }
-                let output = cmd.args(&args).output().map_err(|e| {
-                    let _ = fs::remove_file(path);
-                    AppError::platform(format!(
-                        "Failed invoking icacls.exe on '{}': {e}",
-                        path.display()
-                    ))
+                Self::write_restricted_file_windows(path, bytes)
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let mut file = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+                    .map_err(|e| {
+                        AppError::platform(format!(
+                            "Failed to create vault file {}: {e}",
+                            path.display()
+                        ))
+                    })?;
+                file.write_all(bytes).map_err(|e| {
+                    AppError::platform(format!("Failed writing vault file {}: {e}", path.display()))
                 })?;
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    let _ = fs::remove_file(path);
-                    return Err(AppError::platform(format!(
-                        "icacls.exe failed securing '{}': {stderr}",
-                        path.display()
+                file.sync_all().map_err(|e| {
+                    AppError::platform(format!("Failed syncing vault file {}: {e}", path.display()))
+                })?;
+                Ok(())
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn write_restricted_file_windows(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::fs::MetadataExt;
+        use std::os::windows::io::{FromRawHandle, RawHandle};
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, GetLastError, LocalFree, ERROR_INSUFFICIENT_BUFFER, GENERIC_WRITE, HANDLE,
+            INVALID_HANDLE_VALUE,
+        };
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            SDDL_REVISION_1,
+        };
+        use windows_sys::Win32::Security::{
+            GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+            TOKEN_USER,
+        };
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+        for ancestor in path.ancestors() {
+            if ancestor.as_os_str().is_empty() {
+                continue;
+            }
+            if let Ok(meta) = fs::symlink_metadata(ancestor) {
+                if meta.file_type().is_symlink()
+                    || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+                {
+                    return Err(AppError::validation(format!(
+                        "Refusing reparse point/symlink path '{}'",
+                        ancestor.display()
                     )));
                 }
             }
-
-            Ok(())
         }
+
+        let user_sid = {
+            let mut token: HANDLE = std::ptr::null_mut();
+            // SAFETY: `GetCurrentProcess()` returns the current process pseudo-handle.
+            if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0
+                || token.is_null()
+            {
+                return Err(AppError::platform(format!(
+                    "OpenProcessToken failed: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+            let mut needed = 0u32;
+            // SAFETY: Probing `TOKEN_USER` buffer size.
+            unsafe {
+                GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
+            }
+            // SAFETY: Safe thread-local last error read.
+            let err = unsafe { GetLastError() };
+            if err != ERROR_INSUFFICIENT_BUFFER || needed == 0 {
+                // SAFETY: Close valid token handle.
+                unsafe { CloseHandle(token) };
+                return Err(AppError::platform(format!(
+                    "GetTokenInformation size probe failed: Win32 error {err}"
+                )));
+            }
+            let mut buf = vec![0u8; needed as usize];
+            // SAFETY: `buf` holds `needed` bytes for `TOKEN_USER`.
+            let ok = unsafe {
+                GetTokenInformation(
+                    token,
+                    TokenUser,
+                    buf.as_mut_ptr().cast(),
+                    needed,
+                    &mut needed,
+                )
+            };
+            // SAFETY: Always close token handle.
+            unsafe { CloseHandle(token) };
+            if ok == 0 {
+                return Err(AppError::platform(format!(
+                    "GetTokenInformation failed: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+            // SAFETY: `buf` holds initialized `TOKEN_USER`.
+            let tu = unsafe { &*(buf.as_ptr().cast::<TOKEN_USER>()) };
+            let mut sid_pwstr: *mut u16 = std::ptr::null_mut();
+            // SAFETY: `tu.User.Sid` points inside `buf`; `sid_pwstr` freed with `LocalFree`.
+            if unsafe { ConvertSidToStringSidW(tu.User.Sid, &mut sid_pwstr) } == 0
+                || sid_pwstr.is_null()
+            {
+                return Err(AppError::platform(format!(
+                    "ConvertSidToStringSidW failed: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+            let mut len = 0usize;
+            // SAFETY: `sid_pwstr` is NUL-terminated UTF-16.
+            while unsafe { *sid_pwstr.add(len) } != 0 {
+                len += 1;
+            }
+            // SAFETY: Slice stops before NUL terminator.
+            let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(sid_pwstr, len) });
+            // SAFETY: Matches `ConvertSidToStringSidW` allocation.
+            unsafe { LocalFree(sid_pwstr.cast()) };
+            s
+        };
+
+        let sddl = format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{user_sid})");
+        let sddl_w: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
+        let path_w: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: `sddl_w` is NUL-terminated UTF-16; `sd` freed via `LocalFree` after `CreateFileW`.
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl_w.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                std::ptr::null_mut(),
+            )
+        } == 0
+            || sd.is_null()
+        {
+            return Err(AppError::platform(format!(
+                "Failed converting vault SDDL: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd,
+            bInheritHandle: 0,
+        };
+
+        // SAFETY: `path_w` and `sa` are valid; `share_mode = 0` prevents concurrent external reads/writes.
+        let handle = unsafe {
+            CreateFileW(
+                path_w.as_ptr(),
+                GENERIC_WRITE,
+                0,
+                &sa,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            )
+        };
+        // SAFETY: Free `sd` immediately.
+        unsafe { LocalFree(sd) };
+
+        if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+            return Err(AppError::platform(format!(
+                "Failed creating restricted vault file {}: {}",
+                path.display(),
+                std::io::Error::last_os_error()
+            )));
+        }
+
+        // SAFETY: `handle` is an exclusive valid Win32 file handle owned by `file`.
+        let mut file = unsafe { fs::File::from_raw_handle(handle as RawHandle) };
+        if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+            drop(file);
+            let _ = fs::remove_file(path);
+            return Err(AppError::platform(format!(
+                "Failed writing vault file {}: {e}",
+                path.display()
+            )));
+        }
+        Ok(())
     }
 
     fn record_key(namespace: &str, key: &str) -> String {
