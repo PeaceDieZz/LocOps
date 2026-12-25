@@ -235,10 +235,10 @@ impl CaddyDiscoveryService {
         let mut candidate_paths = Vec::new();
         let mut discovered_svc_name = None;
 
-        // If custom path is explicitly provided, verify it first
+        // If custom path is explicitly provided, verify it strictly (filename, non-reparse, non-temp)
         if let Some(path) = custom_path {
             candidate_paths.push(path.to_path_buf());
-            if path.is_file() {
+            if is_verified_caddy_binary(path) {
                 diagnostics.push(format!(
                     "Using user-configured Caddy path: {}",
                     path.display()
@@ -255,10 +255,17 @@ impl CaddyDiscoveryService {
                     discovered_svc_name,
                 );
             }
-            diagnostics.push(format!(
-                "Configured custom Caddy path does not exist or is not a file: {}",
-                path.display()
-            ));
+            if path.is_file() {
+                diagnostics.push(format!(
+                    "Configured custom Caddy path '{}' rejected by binary verification policy (must be regular non-symlink caddy/caddy.exe outside temp directories)",
+                    path.display()
+                ));
+            } else {
+                diagnostics.push(format!(
+                    "Configured custom Caddy path does not exist or is not a file: {}",
+                    path.display()
+                ));
+            }
             return (None, false, candidate_paths, None);
         }
 
@@ -270,7 +277,7 @@ impl CaddyDiscoveryService {
                 if !candidate_paths.contains(&candidate) {
                     candidate_paths.push(candidate.clone());
                 }
-                if candidate.is_file() {
+                if is_verified_caddy_binary(&candidate) {
                     return (Some(candidate), true, candidate_paths, None);
                 }
             }
@@ -281,7 +288,7 @@ impl CaddyDiscoveryService {
             if !candidate_paths.contains(&service_bin) {
                 candidate_paths.push(service_bin.clone());
             }
-            if service_bin.is_file() {
+            if is_verified_caddy_binary(&service_bin) {
                 diagnostics.push(format!(
                     "Discovered Caddy binary from background service '{svc_name}': {}",
                     service_bin.display()
@@ -297,7 +304,7 @@ impl CaddyDiscoveryService {
             if !candidate_paths.contains(&candidate) {
                 candidate_paths.push(candidate.clone());
             }
-            if candidate.is_file() {
+            if is_verified_caddy_binary(&candidate) {
                 return (Some(candidate), false, candidate_paths, None);
             }
         }
@@ -336,15 +343,8 @@ impl CaddyDiscoveryService {
 
     /// Resolves the actual Caddy executable from a service path, including wrapper inspection (WinSW/NSSM).
     fn resolve_caddy_from_service_path(service_path: &Path) -> Option<PathBuf> {
-        let file_name = service_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("");
-
-        // 1. Direct caddy.exe or caddy
-        if (file_name.eq_ignore_ascii_case("caddy.exe") || file_name.eq_ignore_ascii_case("caddy"))
-            && service_path.is_file()
-        {
+        // 1. Direct verified caddy.exe or caddy binary
+        if is_verified_caddy_binary(service_path) {
             return Some(service_path.to_path_buf());
         }
 
@@ -361,7 +361,7 @@ impl CaddyDiscoveryService {
             ];
 
             for xml_path in &xml_candidates {
-                if xml_path.is_file() {
+                if is_non_reparse_regular_file(xml_path) {
                     if let Ok(xml_content) = std::fs::read_to_string(xml_path) {
                         if let Some(start) = xml_content.find("<executable>") {
                             let after = &xml_content[start + "<executable>".len()..];
@@ -372,7 +372,7 @@ impl CaddyDiscoveryService {
                                     .replace("%BASE%", &base_dir_str)
                                     .replace("%base%", &base_dir_str);
                                 let resolved_path = PathBuf::from(resolved);
-                                if resolved_path.is_file() {
+                                if is_verified_caddy_binary(&resolved_path) {
                                     return Some(resolved_path);
                                 }
                             }
@@ -390,21 +390,23 @@ impl CaddyDiscoveryService {
             ];
 
             for candidate in &relative_candidates {
-                if candidate.is_file() {
+                if is_verified_caddy_binary(candidate) {
                     return Some(candidate.clone());
                 }
             }
         }
 
-        if service_path.is_file() {
-            Some(service_path.to_path_buf())
-        } else {
-            None
-        }
+        None
     }
 
     /// Safely probes the binary version without shell execution, using a bounded timeout.
     fn probe_binary_version(&self, binary_path: &Path) -> Result<String, String> {
+        if !is_verified_caddy_binary(binary_path) {
+            return Err(format!(
+                "refusing to probe unverified binary path: {}",
+                binary_path.display()
+            ));
+        }
         let mut cmd = create_command(binary_path);
         cmd.arg("version");
         let output = run_command_with_timeout(&mut cmd, DEFAULT_CADDY_CLI_TIMEOUT)
@@ -618,6 +620,64 @@ fn get_standard_caddy_directories() -> Vec<PathBuf> {
     dirs
 }
 
+fn is_caddy_executable_name(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    #[cfg(target_os = "windows")]
+    {
+        name.eq_ignore_ascii_case("caddy.exe") || name.eq_ignore_ascii_case("caddy")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        name == "caddy"
+    }
+}
+
+fn is_non_reparse_regular_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_in_temp_directory(path: &Path) -> bool {
+    let temp = std::env::temp_dir();
+    if path.starts_with(&temp) {
+        return true;
+    }
+    if let (Ok(canon_path), Ok(canon_temp)) = (path.canonicalize(), temp.canonicalize()) {
+        if canon_path.starts_with(&canon_temp) {
+            return true;
+        }
+    }
+    let norm = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    norm.contains("/appdata/local/temp/")
+        || norm.contains("/windows/temp/")
+        || norm.starts_with("/tmp/")
+        || norm.starts_with("/var/tmp/")
+}
+
+fn is_verified_caddy_binary(path: &Path) -> bool {
+    is_caddy_executable_name(path)
+        && is_non_reparse_regular_file(path)
+        && !is_in_temp_directory(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -686,5 +746,39 @@ mod tests {
             r"C:\Program Files\Caddy\caddy.exe"
         )));
         assert!(!is_bundled_caddy_path(Path::new(r"D:\tools\caddy.exe")));
+    }
+
+    #[test]
+    fn test_resolve_caddy_rejects_arbitrary_executables_and_temp_binaries() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Arbitrary executable name must never be accepted directly or via WinSW XML
+        let evil_exe = dir.path().join("evil.exe");
+        std::fs::write(&evil_exe, b"MZ").unwrap();
+        assert!(CaddyDiscoveryService::resolve_caddy_from_service_path(&evil_exe).is_none());
+
+        let svc_wrapper = dir.path().join("LocOpsGateway.exe");
+        std::fs::write(&svc_wrapper, b"MZ").unwrap();
+        let wrapper_xml = dir.path().join("LocOpsGateway.xml");
+        std::fs::write(
+            &wrapper_xml,
+            format!(
+                "<service><executable>{}</executable></service>",
+                evil_exe.display()
+            ),
+        )
+        .unwrap();
+        assert!(CaddyDiscoveryService::resolve_caddy_from_service_path(&svc_wrapper).is_none());
+
+        // Even a file named caddy.exe inside temp_dir must be rejected
+        let temp_caddy = dir.path().join("caddy.exe");
+        std::fs::write(&temp_caddy, b"MZ").unwrap();
+        assert!(!is_verified_caddy_binary(&temp_caddy));
+        assert!(CaddyDiscoveryService::resolve_caddy_from_service_path(&temp_caddy).is_none());
+
+        let service = CaddyDiscoveryService::new();
+        let mock_admin = MockCaddyAdminClient::unreachable("none");
+        let res = service.discover_with_client(Some(&temp_caddy), None, &mock_admin);
+        assert!(res.binary_path.is_none());
     }
 }

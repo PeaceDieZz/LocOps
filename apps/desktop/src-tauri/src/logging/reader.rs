@@ -6,7 +6,33 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Component, Path};
+
+fn is_reparse_or_symlink(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_safe_single_filename(name: &str) -> bool {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains('\0') {
+        return false;
+    }
+    let mut comps = Path::new(name).components();
+    matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
+}
 
 /// High-level diagnostic telemetry for application logs.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -35,6 +61,14 @@ pub fn get_log_info(log_dir: &Path) -> Result<LogInfo, AppError> {
         });
     }
 
+    if is_reparse_or_symlink(log_dir) {
+        return Err(AppError::new(
+            ErrorCode::ValidationFailed,
+            ErrorCategory::Platform,
+            "Refusing to read log directory through a symlink or reparse point",
+        ));
+    }
+
     let entries = fs::read_dir(log_dir).map_err(|e| {
         AppError::new(
             ErrorCode::IoError,
@@ -50,20 +84,24 @@ pub fn get_log_info(log_dir: &Path) -> Result<LogInfo, AppError> {
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_file() {
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.file_type().is_symlink()
+                || !meta.file_type().is_file()
+                || is_reparse_or_symlink(&path)
+            {
+                continue;
+            }
             let name = path
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or_default();
             if name.starts_with("locops.log") || name.ends_with(".log") {
                 file_count += 1;
-                if let Ok(meta) = entry.metadata() {
-                    total_size_bytes += meta.len();
-                    if let Ok(modified) = meta.modified() {
-                        if newest_time.is_none() || Some(modified) > newest_time {
-                            newest_time = Some(modified);
-                            active_file = Some(name.to_string());
-                        }
+                total_size_bytes += meta.len();
+                if let Ok(modified) = meta.modified() {
+                    if newest_time.is_none() || Some(modified) > newest_time {
+                        newest_time = Some(modified);
+                        active_file = Some(name.to_string());
                     }
                 }
             }
@@ -91,7 +129,22 @@ pub fn read_recent_logs(log_dir: &Path, max_lines: Option<usize>) -> Result<Vec<
         None => return Ok(Vec::new()),
     };
 
+    if !is_safe_single_filename(&active_filename) {
+        return Err(AppError::new(
+            ErrorCode::ValidationFailed,
+            ErrorCategory::Platform,
+            "Unsafe active log filename",
+        ));
+    }
+
     let target_path = log_dir.join(&active_filename);
+    if is_reparse_or_symlink(&target_path) {
+        return Err(AppError::new(
+            ErrorCode::ValidationFailed,
+            ErrorCategory::Platform,
+            "Refusing to open log file through a symlink or reparse point",
+        ));
+    }
     let file = File::open(&target_path).map_err(|e| {
         AppError::new(
             ErrorCode::IoError,
@@ -219,5 +272,15 @@ mod tests {
         assert!(joined.contains("[REDACTED_PRIVATE_KEY]"));
         assert!(joined.contains("tail line A"));
         assert!(joined.contains("tail line B"));
+    }
+
+    #[test]
+    fn test_log_reader_safe_single_filename_rejects_traversal() {
+        assert!(is_safe_single_filename("locops.log.2026-11-26"));
+        assert!(!is_safe_single_filename(""));
+        assert!(!is_safe_single_filename("../secret.log"));
+        assert!(!is_safe_single_filename("sub/locops.log"));
+        assert!(!is_safe_single_filename("sub\\locops.log"));
+        assert!(!is_safe_single_filename(".."));
     }
 }

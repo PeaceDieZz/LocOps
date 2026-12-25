@@ -8,8 +8,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::fs;
-use std::path::Path;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -19,8 +20,10 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use zeroize::Zeroize;
 
+pub use locops_core::domain::config_history::redact_preserved_directive;
 use locops_core::domain::config_history::{
     redact_caddy_json_http_headers, redact_caddyfile_sensitive_headers,
+    redact_route_sensitive_headers,
 };
 use locops_core::domain::{
     AppError, CaddyConfigImportPreview, CaddyConfigInspection, CaddyConfigSourceFormat,
@@ -93,25 +96,185 @@ pub fn redact_caddy_json_secrets(raw_json: &str) -> String {
     }
 }
 
-/// Redacts sensitive HTTP header directives inside a preserved unmanaged directive string
-/// (handling `@global: ...` and `@site(domain): ...` prefixes cleanly).
+/// Validates whether a Caddy `admin.listen` address is strictly loopback-bound (`127.0.0.1:<port>`,
+/// `[::1]:<port>`, or `localhost:<port>` with a non-zero port).
 #[must_use]
-pub fn redact_preserved_directive(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Some(rest) = trimmed.strip_prefix("@global:") {
-        let body = rest.trim_start();
-        return format!("@global: {}", redact_caddyfile_sensitive_headers(body));
+pub fn is_safe_loopback_admin_listen(listen: &str) -> bool {
+    let trimmed = listen.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+        || trimmed.contains('{')
+        || trimmed.contains('}')
+        || trimmed.starts_with("unix/")
+    {
+        return false;
     }
-    if let Some(rest) = trimmed.strip_prefix("@site(") {
-        if let Some((site_domain, body)) = rest.split_once("):") {
-            let clean_body = body.trim_start();
-            return format!(
-                "@site({site_domain}): {}",
-                redact_caddyfile_sensitive_headers(clean_body)
-            );
+
+    let port_str = if let Some(rest) = trimmed.strip_prefix("127.0.0.1:") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix("[::1]:") {
+        rest
+    } else if trimmed.len() > "localhost:".len()
+        && trimmed[.."localhost:".len()].eq_ignore_ascii_case("localhost:")
+    {
+        &trimmed["localhost:".len()..]
+    } else {
+        return false;
+    };
+
+    matches!(port_str.parse::<u16>(), Ok(p) if p > 0)
+}
+
+/// Validates that any explicit `admin` listen address configured in Caddy JSON or Caddyfile
+/// strictly binds to loopback (`127.0.0.1`, `::1`, or `localhost`) or is explicitly disabled (`admin off`).
+pub fn validate_caddy_admin_listen_policy(
+    raw_content: &str,
+    format: CaddyConfigSourceFormat,
+) -> Result<(), AppError> {
+    match format {
+        CaddyConfigSourceFormat::Json => {
+            let root: serde_json::Value = serde_json::from_str(raw_content.trim())
+                .map_err(|e| AppError::validation(format!("Invalid Caddy JSON syntax: {e}")))?;
+            if let Some(admin_val) = root.get("admin") {
+                if let Some(listen_val) = admin_val.get("listen") {
+                    match listen_val.as_str() {
+                        Some(listen) if is_safe_loopback_admin_listen(listen) => {}
+                        Some(listen) => {
+                            return Err(AppError::validation(format!(
+                                "Caddy Admin API endpoint '{listen}' violates LocOps loopback-only policy (must be 127.0.0.1:<port>, [::1]:<port>, or localhost:<port>)"
+                            )));
+                        }
+                        None if !listen_val.is_null() => {
+                            return Err(AppError::validation(
+                                "Caddy JSON 'admin.listen' must be a loopback address string",
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Ok(())
+        }
+        CaddyConfigSourceFormat::Caddyfile => {
+            let lines: Vec<&str> = raw_content.lines().collect();
+            let mut first_code_idx: Option<usize> = None;
+            for (idx, line) in lines.iter().enumerate() {
+                let t = line.trim();
+                if t.is_empty() || t.starts_with('#') {
+                    continue;
+                }
+                first_code_idx = Some(idx);
+                break;
+            }
+            let Some(start_idx) = first_code_idx else {
+                return Ok(());
+            };
+            if lines[start_idx].trim() != "{" {
+                return Ok(());
+            }
+
+            for line in lines.iter().skip(start_idx + 1) {
+                let no_comment = line.split('#').next().unwrap_or("").trim();
+                if no_comment.is_empty() {
+                    continue;
+                }
+                if no_comment == "}" {
+                    break;
+                }
+                let words: Vec<&str> = no_comment.split_whitespace().collect();
+                if words.first().copied() == Some("admin") {
+                    let arg = words.get(1).copied().unwrap_or("");
+                    if words.len() != 2 || (arg != "off" && !is_safe_loopback_admin_listen(arg)) {
+                        return Err(AppError::validation(format!(
+                            "Caddy Admin API directive '{no_comment}' violates LocOps loopback-only policy (must be 'admin off' or loopback host:port)"
+                        )));
+                    }
+                }
+            }
+            Ok(())
         }
     }
-    redact_caddyfile_sensitive_headers(trimmed)
+}
+
+/// RAII temporary configuration file for CLI probes (`caddy validate` / `caddy adapt`).
+/// Creates the file exclusively (`create_new`, Unix `0o600` inside a `0o700` per-uid dir)
+/// and zeroes its bytes before removal on `Drop`.
+struct PrivateTempConfigFile {
+    path: PathBuf,
+    len: usize,
+    #[cfg(unix)]
+    _private_dir: Option<PathBuf>,
+}
+
+impl PrivateTempConfigFile {
+    fn create(prefix: &str, ext: &str, contents: &[u8]) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        let (dir, priv_dir) = {
+            use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+            // Obtain effective uid via std::env/proc fallback without unsafe FFI, or /proc/self status
+            let uid = fs::symlink_metadata("/proc/self")
+                .map(|m| m.uid())
+                .unwrap_or(0);
+            let priv_dir = std::env::temp_dir().join(format!("locops-priv-{uid}"));
+            match fs::symlink_metadata(&priv_dir) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.is_dir() {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "Unsafe symlink in private temp directory",
+                        ));
+                    }
+                    let _ = fs::set_permissions(&priv_dir, fs::Permissions::from_mode(0o700));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let mut builder = fs::DirBuilder::new();
+                    builder.mode(0o700);
+                    builder.create(&priv_dir)?;
+                }
+                Err(e) => return Err(e),
+            }
+            (priv_dir.clone(), Some(priv_dir))
+        };
+        #[cfg(not(unix))]
+        let dir = std::env::temp_dir();
+
+        let path = dir.join(format!("{prefix}-{}.{ext}", Uuid::new_v4()));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&path)?;
+        file.write_all(contents)?;
+        file.flush()?;
+        drop(file);
+
+        Ok(Self {
+            path,
+            len: contents.len(),
+            #[cfg(unix)]
+            _private_dir: priv_dir,
+        })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for PrivateTempConfigFile {
+    fn drop(&mut self) {
+        if self.len > 0 {
+            if let Ok(mut f) = OpenOptions::new().write(true).open(&self.path) {
+                let zeros = vec![0u8; self.len.min(1024 * 1024)];
+                let _ = f.write_all(&zeros);
+                let _ = f.flush();
+            }
+        }
+        let _ = fs::remove_file(&self.path);
+    }
 }
 
 fn tokenize_caddyfile_words(line: &str) -> Vec<String> {
@@ -820,7 +983,13 @@ impl CaddyConfigGenerator {
             if let Some(global_body) = trimmed.strip_prefix("@global:") {
                 let g = global_body.trim();
                 if !g.is_empty() {
-                    global_directives.push(g);
+                    let words: Vec<&str> = g.split_whitespace().collect();
+                    let is_unsafe_admin = words.first().copied() == Some("admin")
+                        && (words.len() != 2
+                            || (words[1] != "off" && !is_safe_loopback_admin_listen(words[1])));
+                    if !is_unsafe_admin {
+                        global_directives.push(g);
+                    }
                 }
             } else if let Some(rest) = trimmed.strip_prefix("@site(") {
                 if let Some((site_domain, body)) = rest.split_once("):") {
@@ -915,7 +1084,17 @@ impl CaddyConfigGenerator {
                         HeaderDirection::Request => "header_up",
                         HeaderDirection::Response => "header_down",
                     };
-                    out.push_str(&format!("        {dir_str} {} \"{}\"\n", h.name, h.value));
+                    let safe_val: String = h
+                        .value
+                        .chars()
+                        .map(|c| match c {
+                            '\r' | '\n' => ' ',
+                            other => other,
+                        })
+                        .collect::<String>()
+                        .replace('\\', "\\\\")
+                        .replace('"', "\\\"");
+                    out.push_str(&format!("        {dir_str} {} \"{safe_val}\"\n", h.name));
                 }
                 out.push_str("    }\n");
             }
@@ -1066,16 +1245,20 @@ impl CaddyConfigValidator {
             });
         }
 
-        // Optional process execution probe: run `caddy validate` if binary exists
+        // Optional process execution probe: run `caddy validate` if binary exists.
+        // Always redact sensitive route headers before writing temporary validation input.
         if let Some(bin_path) = caddy_binary {
             if bin_path.exists() {
                 let generator = CaddyConfigGenerator::new();
-                let caddyfile_content = generator.generate_caddyfile(routes, &[]);
-                let temp_dir = std::env::temp_dir();
-                let temp_file_path =
-                    temp_dir.join(format!("locops-val-{}.caddyfile", Uuid::new_v4()));
+                let redacted_routes: Vec<Route> =
+                    routes.iter().map(redact_route_sensitive_headers).collect();
+                let caddyfile_content = generator.generate_caddyfile(&redacted_routes, &[]);
 
-                if fs::write(&temp_file_path, caddyfile_content.as_bytes()).is_ok() {
+                if let Ok(temp_file) = PrivateTempConfigFile::create(
+                    "locops-val",
+                    "caddyfile",
+                    caddyfile_content.as_bytes(),
+                ) {
                     let mut cmd = Command::new(bin_path);
                     #[cfg(target_os = "windows")]
                     {
@@ -1086,10 +1269,9 @@ impl CaddyConfigValidator {
                         .arg("--adapter")
                         .arg("caddyfile")
                         .arg("--config")
-                        .arg(&temp_file_path);
+                        .arg(temp_file.path());
                     let child_res = run_command_with_timeout(&mut cmd, DEFAULT_CADDY_CLI_TIMEOUT);
-
-                    let _ = fs::remove_file(&temp_file_path);
+                    drop(temp_file);
 
                     match child_res {
                         Ok(output) if !output.status.success() => {
@@ -1247,6 +1429,16 @@ impl CaddyConfigService {
         let validation = self.validator.validate(&routes, None)?;
         let mut all_diagnostics = validation.diagnostics;
         let mut structured = validation.structured_diagnostics;
+
+        if let Err(policy_err) = validate_caddy_admin_listen_policy(content, format) {
+            all_diagnostics.push(policy_err.message.clone());
+            structured.push(ConfigDiagnostic {
+                severity: DiagnosticSeverity::Error,
+                message: policy_err.message,
+                line: None,
+                directive: Some("admin".to_string()),
+            });
+        }
 
         for d in parse_diagnostics {
             all_diagnostics.push(d.message.clone());
@@ -1732,6 +1924,8 @@ impl CaddyConfigService {
             });
         }
 
+        validate_caddy_admin_listen_policy(trimmed, from_format)?;
+
         match (from_format, to_format) {
             (CaddyConfigSourceFormat::Caddyfile, CaddyConfigSourceFormat::Json) => {
                 // 1. Prefer live Caddy Admin API `/adapt` (lossless official adapter)
@@ -1761,9 +1955,11 @@ impl CaddyConfigService {
                 // 2. Fallback to `caddy adapt --adapter caddyfile` when binary is available
                 if let Some(bin_path) = binary_path {
                     if bin_path.exists() {
-                        let temp_path = std::env::temp_dir()
-                            .join(format!("locops-adapt-{}.caddyfile", Uuid::new_v4()));
-                        if fs::write(&temp_path, content.as_bytes()).is_ok() {
+                        if let Ok(temp_file) = PrivateTempConfigFile::create(
+                            "locops-adapt",
+                            "caddyfile",
+                            content.as_bytes(),
+                        ) {
                             let mut cmd = Command::new(bin_path);
                             #[cfg(target_os = "windows")]
                             {
@@ -1774,10 +1970,10 @@ impl CaddyConfigService {
                                 .arg("--adapter")
                                 .arg("caddyfile")
                                 .arg("--config")
-                                .arg(&temp_path);
+                                .arg(temp_file.path());
                             let out_res =
                                 run_command_with_timeout(&mut cmd, DEFAULT_CADDY_CLI_TIMEOUT);
-                            let _ = fs::remove_file(&temp_path);
+                            drop(temp_file);
 
                             if let Ok(output) = out_res {
                                 if output.status.success() {
@@ -1874,6 +2070,8 @@ impl CaddyConfigService {
             }
         };
 
+        validate_caddy_admin_listen_policy(raw_content, format)?;
+
         if let Some(bin_path) = binary_path {
             if bin_path.exists() {
                 let ext = if format == CaddyConfigSourceFormat::Json {
@@ -1881,9 +2079,9 @@ impl CaddyConfigService {
                 } else {
                     "caddyfile"
                 };
-                let temp_path =
-                    std::env::temp_dir().join(format!("locops-raw-val-{}.{ext}", Uuid::new_v4()));
-                if fs::write(&temp_path, raw_content.as_bytes()).is_ok() {
+                if let Ok(temp_file) =
+                    PrivateTempConfigFile::create("locops-raw-val", ext, raw_content.as_bytes())
+                {
                     let mut cmd = Command::new(bin_path);
                     #[cfg(target_os = "windows")]
                     {
@@ -1894,9 +2092,9 @@ impl CaddyConfigService {
                     if format == CaddyConfigSourceFormat::Caddyfile {
                         cmd.arg("--adapter").arg("caddyfile");
                     }
-                    cmd.arg("--config").arg(&temp_path);
+                    cmd.arg("--config").arg(temp_file.path());
                     let res = run_command_with_timeout(&mut cmd, DEFAULT_CADDY_CLI_TIMEOUT);
-                    let _ = fs::remove_file(&temp_path);
+                    drop(temp_file);
                     if let Ok(output) = res {
                         if !output.status.success() {
                             let stderr_text =
@@ -3462,5 +3660,116 @@ b.local {
             "POST /load must preserve live non-default admin.listen: {}",
             loaded[0].0
         );
+    }
+
+    #[test]
+    fn test_admin_listen_policy_rejects_non_loopback_and_allows_loopback() {
+        let mock_client = Arc::new(MockCaddyAdminClient::reachable(None));
+        let service = CaddyConfigService::new(mock_client);
+
+        for bad in [
+            "0.0.0.0:2019",
+            ":2019",
+            "[::]:2019",
+            "192.168.1.5:2019",
+            "unix//tmp/c.sock",
+        ] {
+            let cf = format!("{{\n    admin {bad}\n}}\n\napp.localhost {{\n    respond 200\n}}\n");
+            let json_cfg = format!(r#"{{"admin":{{"listen":"{bad}"}},"apps":{{"http":{{}}}}}}"#);
+
+            assert!(
+                service
+                    .apply_raw_config_payload(
+                        &cf,
+                        CaddyConfigSourceFormat::Caddyfile,
+                        None,
+                        DEFAULT_ADMIN_ENDPOINT
+                    )
+                    .is_err(),
+                "Caddyfile admin {bad} must be rejected on raw apply"
+            );
+            assert!(
+                service
+                    .apply_raw_config_payload(
+                        &json_cfg,
+                        CaddyConfigSourceFormat::Json,
+                        None,
+                        DEFAULT_ADMIN_ENDPOINT
+                    )
+                    .is_err(),
+                "JSON admin {bad} must be rejected on raw apply"
+            );
+
+            let preview_cf = service
+                .preview_import(&cf, CaddyConfigSourceFormat::Caddyfile)
+                .unwrap();
+            assert!(!preview_cf.validation.is_valid);
+
+            let preview_json = service
+                .preview_import(&json_cfg, CaddyConfigSourceFormat::Json)
+                .unwrap();
+            assert!(!preview_json.validation.is_valid);
+
+            assert!(service
+                .convert_config_format(
+                    &cf,
+                    CaddyConfigSourceFormat::Caddyfile,
+                    CaddyConfigSourceFormat::Json,
+                    DEFAULT_ADMIN_ENDPOINT,
+                    None
+                )
+                .is_err());
+        }
+
+        for ok in ["127.0.0.1:2019", "[::1]:2019", "localhost:2019"] {
+            let cf = format!("{{\n    admin {ok}\n}}\n\napp.localhost {{\n    respond 200\n}}\n");
+            let json_cfg = format!(r#"{{"admin":{{"listen":"{ok}"}},"apps":{{"http":{{}}}}}}"#);
+            assert!(service
+                .apply_raw_config_payload(
+                    &cf,
+                    CaddyConfigSourceFormat::Caddyfile,
+                    None,
+                    DEFAULT_ADMIN_ENDPOINT
+                )
+                .is_ok());
+            assert!(service
+                .apply_raw_config_payload(
+                    &json_cfg,
+                    CaddyConfigSourceFormat::Json,
+                    None,
+                    DEFAULT_ADMIN_ENDPOINT
+                )
+                .is_ok());
+            assert!(
+                service
+                    .preview_import(&cf, CaddyConfigSourceFormat::Caddyfile)
+                    .unwrap()
+                    .validation
+                    .is_valid
+            );
+        }
+
+        let off_cf = "{\n    admin off\n}\n\napp.localhost {\n    respond 200\n}\n";
+        assert!(service
+            .apply_raw_config_payload(
+                off_cf,
+                CaddyConfigSourceFormat::Caddyfile,
+                None,
+                DEFAULT_ADMIN_ENDPOINT
+            )
+            .is_ok());
+    }
+
+    #[test]
+    fn test_private_temp_config_file_creates_and_cleans_up_on_drop() {
+        let created_path = {
+            let temp = PrivateTempConfigFile::create("locops-test", "caddyfile", b"secret-token")
+                .expect("create private temp file");
+            let path = temp.path().to_path_buf();
+            assert!(path.exists());
+            assert_eq!(std::fs::read(&path).unwrap(), b"secret-token");
+            path
+        };
+        assert!(!created_path.exists());
     }
 }

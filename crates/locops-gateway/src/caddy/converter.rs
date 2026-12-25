@@ -10,6 +10,44 @@ use locops_core::domain::app_error::AppError;
 use serde_json::{json, Map, Value};
 
 const MAX_SNIPPET_IMPORT_DEPTH: usize = 8;
+const MAX_CADDYFILE_BLOCK_DEPTH: usize = 32;
+const MAX_SNIPPET_EXPANDED_ITEMS: usize = 4_096;
+const MAX_JSON_SUBROUTE_DEPTH: usize = 32;
+
+/// Sanitizes an arbitrary JSON-sourced Caddyfile token so it cannot inject newlines, comments,
+/// braces, or extra directive tokens into generated Caddyfile output.
+fn sanitize_caddy_token(raw: &str) -> String {
+    let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let needs_quotes = trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '"' | '\\' | '{' | '}' | '#' | ';'));
+    if needs_quotes {
+        let escaped = trimmed.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{escaped}\"")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Escapes an arbitrary value placed inside a double-quoted Caddyfile string (`"..."`),
+/// eliminating raw newlines/carriage returns and escaping backslashes and quotes.
+fn escape_caddy_quoted(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\r' | '\n' => out.push(' '),
+            c if c.is_control() && c != '\t' => {}
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            c => out.push(c),
+        }
+    }
+    out
+}
 
 /// Converts Caddy v2 JSON to readable Caddyfile syntax and collects lossy conversion warnings.
 #[must_use]
@@ -47,7 +85,10 @@ pub fn convert_json_to_caddyfile_with_cert_hints(
     let mut global_lines: Vec<String> = Vec::new();
     if let Some(admin_obj) = root_obj.get("admin").and_then(Value::as_object) {
         if let Some(listen) = admin_obj.get("listen").and_then(Value::as_str) {
-            global_lines.push(format!("admin {listen}"));
+            let safe_listen = sanitize_caddy_token(listen);
+            if !safe_listen.is_empty() {
+                global_lines.push(format!("admin {safe_listen}"));
+            }
         } else if admin_obj.get("disabled").and_then(Value::as_bool) == Some(true) {
             global_lines.push("admin off".to_string());
         }
@@ -90,7 +131,10 @@ pub fn convert_json_to_caddyfile_with_cert_hints(
     }
 
     if let Some(email) = acme_emails.first() {
-        global_lines.push(format!("email {email}"));
+        let safe_email = sanitize_caddy_token(email);
+        if !safe_email.is_empty() {
+            global_lines.push(format!("email {safe_email}"));
+        }
     }
 
     let mut out = String::new();
@@ -275,9 +319,15 @@ pub fn convert_json_to_caddyfile_with_cert_hints(
                         host.clone()
                     };
                     if is_http && !with_port.starts_with("http://") {
-                        formatted_hosts.push(format!("http://{with_port}"));
+                        let tok = sanitize_caddy_token(&format!("http://{with_port}"));
+                        if !tok.is_empty() {
+                            formatted_hosts.push(tok);
+                        }
                     } else {
-                        formatted_hosts.push(with_port);
+                        let tok = sanitize_caddy_token(&with_port);
+                        if !tok.is_empty() {
+                            formatted_hosts.push(tok);
+                        }
                     }
                 }
                 formatted_hosts.join(", ")
@@ -520,14 +570,24 @@ fn render_named_matcher_block(
         let m = &matchers[0];
         if m.len() == 1 {
             if let Some(paths) = m.get("path").and_then(Value::as_array) {
-                let ps: Vec<&str> = paths.iter().filter_map(Value::as_str).collect();
+                let ps: Vec<String> = paths
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(sanitize_caddy_token)
+                    .filter(|s| !s.is_empty())
+                    .collect();
                 if !ps.is_empty() {
                     out.push(format!("{pad}{name} path {}", ps.join(" ")));
                     return;
                 }
             }
             if let Some(methods) = m.get("method").and_then(Value::as_array) {
-                let ms: Vec<&str> = methods.iter().filter_map(Value::as_str).collect();
+                let ms: Vec<String> = methods
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(sanitize_caddy_token)
+                    .filter(|s| !s.is_empty())
+                    .collect();
                 if !ms.is_empty() {
                     out.push(format!("{pad}{name} method {}", ms.join(" ")));
                     return;
@@ -539,27 +599,47 @@ fn render_named_matcher_block(
     out.push(format!("{pad}{name} {{"));
     for m in matchers {
         if let Some(paths) = m.get("path").and_then(Value::as_array) {
-            let ps: Vec<&str> = paths.iter().filter_map(Value::as_str).collect();
+            let ps: Vec<String> = paths
+                .iter()
+                .filter_map(Value::as_str)
+                .map(sanitize_caddy_token)
+                .filter(|s| !s.is_empty())
+                .collect();
             if !ps.is_empty() {
                 out.push(format!("{pad}    path {}", ps.join(" ")));
             }
         }
         if let Some(methods) = m.get("method").and_then(Value::as_array) {
-            let ms: Vec<&str> = methods.iter().filter_map(Value::as_str).collect();
+            let ms: Vec<String> = methods
+                .iter()
+                .filter_map(Value::as_str)
+                .map(sanitize_caddy_token)
+                .filter(|s| !s.is_empty())
+                .collect();
             if !ms.is_empty() {
                 out.push(format!("{pad}    method {}", ms.join(" ")));
             }
         }
         if let Some(headers) = m.get("header").and_then(Value::as_object) {
             for (hk, hv) in headers {
-                let vals: Vec<&str> = hv
+                let safe_hk = sanitize_caddy_token(hk);
+                if safe_hk.is_empty() {
+                    continue;
+                }
+                let vals: Vec<String> = hv
                     .as_array()
-                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(sanitize_caddy_token)
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    })
                     .unwrap_or_default();
                 if vals.is_empty() {
-                    out.push(format!("{pad}    header {hk} *"));
+                    out.push(format!("{pad}    header {safe_hk} *"));
                 } else {
-                    out.push(format!("{pad}    header {hk} {}", vals.join(" ")));
+                    out.push(format!("{pad}    header {safe_hk} {}", vals.join(" ")));
                 }
             }
         }
@@ -575,6 +655,13 @@ fn render_handler_list(
     warnings: &mut Vec<String>,
 ) {
     let pad = "    ".repeat(indent);
+    if indent >= MAX_JSON_SUBROUTE_DEPTH {
+        warnings.push(format!(
+            "Subroute nesting exceeded maximum rendering depth ({MAX_JSON_SUBROUTE_DEPTH}); nested block omitted"
+        ));
+        out.push(format!("{pad}# omitted deeply nested subroute"));
+        return;
+    }
 
     // If non-host matchers exist at this level and we have multiple handlers or a subroute,
     // bind them cleanly via an inline path or `@matcher` block.
@@ -632,14 +719,23 @@ fn render_handler_list(
                 let encs: Vec<String> = handler
                     .get("encodings")
                     .and_then(Value::as_object)
-                    .map(|m| m.keys().cloned().collect())
+                    .map(|m| {
+                        m.keys()
+                            .map(|k| sanitize_caddy_token(k))
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    })
+                    .filter(|v: &Vec<String>| !v.is_empty())
                     .unwrap_or_else(|| vec!["gzip".to_string()]);
                 out.push(format!("{pad}encode {}", encs.join(" ")));
             }
             "headers" => render_headers_handler(handler, indent, out),
             "vars" => {
                 if let Some(root_dir) = handler.get("root").and_then(Value::as_str) {
-                    out.push(format!("{pad}root * {root_dir}"));
+                    let safe_root = sanitize_caddy_token(root_dir);
+                    if !safe_root.is_empty() {
+                        out.push(format!("{pad}root * {safe_root}"));
+                    }
                 }
             }
             "file_server" => {
@@ -652,16 +748,23 @@ fn render_handler_list(
             "static_response" => render_static_response(handler, indent, out),
             "rewrite" => {
                 if let Some(prefix) = handler.get("strip_path_prefix").and_then(Value::as_str) {
-                    out.push(format!("{pad}uri strip_prefix {prefix}"));
+                    let safe_prefix = sanitize_caddy_token(prefix);
+                    if !safe_prefix.is_empty() {
+                        out.push(format!("{pad}uri strip_prefix {safe_prefix}"));
+                    }
                 } else if let Some(uri) = handler.get("uri").and_then(Value::as_str) {
-                    out.push(format!("{pad}rewrite * {uri}"));
+                    let safe_uri = sanitize_caddy_token(uri);
+                    if !safe_uri.is_empty() {
+                        out.push(format!("{pad}rewrite * {safe_uri}"));
+                    }
                 }
             }
             other => {
+                let safe_other: String = other.chars().filter(|c| !c.is_control()).collect();
                 warnings.push(format!(
-                    "Caddy JSON handler '{other}' has no full offline Caddyfile equivalent"
+                    "Caddy JSON handler '{safe_other}' has no full offline Caddyfile equivalent"
                 ));
-                out.push(format!("{pad}# unsupported handler: {other}"));
+                out.push(format!("{pad}# unsupported handler: {safe_other}"));
             }
         }
     }
@@ -702,12 +805,14 @@ fn render_subroute_entries(
 
 fn render_reverse_proxy(handler: &Value, indent: usize, out: &mut Vec<String>) {
     let pad = "    ".repeat(indent);
-    let upstreams: Vec<&str> = handler
+    let upstreams: Vec<String> = handler
         .get("upstreams")
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
                 .filter_map(|u| u.get("dial").and_then(Value::as_str))
+                .map(sanitize_caddy_token)
+                .filter(|s| !s.is_empty())
                 .collect()
         })
         .unwrap_or_default();
@@ -720,8 +825,15 @@ fn render_reverse_proxy(handler: &Value, indent: usize, out: &mut Vec<String>) {
             .and_then(Value::as_object)
         {
             for (k, v) in req_set {
+                let safe_k = sanitize_caddy_token(k);
+                if safe_k.is_empty() {
+                    continue;
+                }
                 if let Some(val) = v.as_array().and_then(|a| a.first()).and_then(Value::as_str) {
-                    sublines.push(format!("header_up {k} \"{val}\""));
+                    sublines.push(format!(
+                        "header_up {safe_k} \"{}\"",
+                        escape_caddy_quoted(val)
+                    ));
                 }
             }
         }
@@ -731,8 +843,15 @@ fn render_reverse_proxy(handler: &Value, indent: usize, out: &mut Vec<String>) {
             .and_then(Value::as_object)
         {
             for (k, v) in resp_set {
+                let safe_k = sanitize_caddy_token(k);
+                if safe_k.is_empty() {
+                    continue;
+                }
                 if let Some(val) = v.as_array().and_then(|a| a.first()).and_then(Value::as_str) {
-                    sublines.push(format!("header_down {k} \"{val}\""));
+                    sublines.push(format!(
+                        "header_down {safe_k} \"{}\"",
+                        escape_caddy_quoted(val)
+                    ));
                 }
             }
         }
@@ -744,7 +863,10 @@ fn render_reverse_proxy(handler: &Value, indent: usize, out: &mut Vec<String>) {
         .and_then(|s| s.get("policy"))
         .and_then(Value::as_str)
     {
-        sublines.push(format!("lb_policy {policy}"));
+        let safe_policy = sanitize_caddy_token(policy);
+        if !safe_policy.is_empty() {
+            sublines.push(format!("lb_policy {safe_policy}"));
+        }
     }
 
     if let Some(health_uri) = handler
@@ -753,7 +875,10 @@ fn render_reverse_proxy(handler: &Value, indent: usize, out: &mut Vec<String>) {
         .and_then(|a| a.get("uri"))
         .and_then(Value::as_str)
     {
-        sublines.push(format!("health_uri {health_uri}"));
+        let safe_uri = sanitize_caddy_token(health_uri);
+        if !safe_uri.is_empty() {
+            sublines.push(format!("health_uri {safe_uri}"));
+        }
     }
 
     if let Some(transport) = handler.get("transport").and_then(Value::as_object) {
@@ -792,21 +917,32 @@ fn render_headers_handler(handler: &Value, indent: usize, out: &mut Vec<String>)
     if let Some(resp) = handler.get("response").and_then(Value::as_object) {
         if let Some(set_map) = resp.get("set").and_then(Value::as_object) {
             for (k, v) in set_map {
+                let safe_k = sanitize_caddy_token(k);
+                if safe_k.is_empty() {
+                    continue;
+                }
                 if let Some(val) = v.as_array().and_then(|a| a.first()).and_then(Value::as_str) {
-                    ops.push(format!("{k} \"{val}\""));
+                    ops.push(format!("{safe_k} \"{}\"", escape_caddy_quoted(val)));
                 }
             }
         }
         if let Some(add_map) = resp.get("add").and_then(Value::as_object) {
             for (k, v) in add_map {
+                let safe_k = sanitize_caddy_token(k);
+                if safe_k.is_empty() {
+                    continue;
+                }
                 if let Some(val) = v.as_array().and_then(|a| a.first()).and_then(Value::as_str) {
-                    ops.push(format!("+{k} \"{val}\""));
+                    ops.push(format!("+{safe_k} \"{}\"", escape_caddy_quoted(val)));
                 }
             }
         }
         if let Some(del_arr) = resp.get("delete").and_then(Value::as_array) {
             for k in del_arr.iter().filter_map(Value::as_str) {
-                ops.push(format!("-{k}"));
+                let safe_k = sanitize_caddy_token(k);
+                if !safe_k.is_empty() {
+                    ops.push(format!("-{safe_k}"));
+                }
             }
         }
     }
@@ -836,23 +972,26 @@ fn render_static_response(handler: &Value, indent: usize, out: &mut Vec<String>)
             .and_then(|a| a.first())
             .and_then(Value::as_str)
         {
-            let suffix = match status {
-                301 => " permanent",
-                302 => "",
-                code => {
-                    out.push(format!("{pad}redir {loc} {code}"));
-                    return;
-                }
-            };
-            out.push(format!("{pad}redir {loc}{suffix}"));
-            return;
+            let safe_loc = sanitize_caddy_token(loc);
+            if !safe_loc.is_empty() {
+                let suffix = match status {
+                    301 => " permanent",
+                    302 => "",
+                    code => {
+                        out.push(format!("{pad}redir {safe_loc} {code}"));
+                        return;
+                    }
+                };
+                out.push(format!("{pad}redir {safe_loc}{suffix}"));
+                return;
+            }
         }
     }
     let body = handler.get("body").and_then(Value::as_str).unwrap_or("");
     if body.is_empty() {
         out.push(format!("{pad}respond {status}"));
     } else {
-        let escaped = body.replace('"', "\\\"");
+        let escaped = escape_caddy_quoted(body);
         out.push(format!("{pad}respond \"{escaped}\" {status}"));
     }
 }
@@ -926,7 +1065,13 @@ fn parse_cf_items(
     lines: &[&str],
     idx: &mut usize,
     stop_at_brace: bool,
+    depth: usize,
 ) -> Result<Vec<CfItem>, AppError> {
+    if depth > MAX_CADDYFILE_BLOCK_DEPTH {
+        return Err(AppError::validation(format!(
+            "Caddyfile block nesting exceeds maximum allowed depth ({MAX_CADDYFILE_BLOCK_DEPTH})"
+        )));
+    }
     let mut items = Vec::new();
     while *idx < lines.len() {
         let raw = strip_caddy_comment(lines[*idx]).trim();
@@ -946,7 +1091,7 @@ fn parse_cf_items(
 
         if let Some(header_raw) = raw.strip_suffix('{') {
             let header = header_raw.trim().to_string();
-            let children = parse_cf_items(lines, idx, true)?;
+            let children = parse_cf_items(lines, idx, true, depth + 1)?;
             items.push(CfItem::Block { header, children });
         } else {
             items.push(CfItem::Line(raw.to_string()));
@@ -963,6 +1108,7 @@ fn expand_snippet_imports(
     items: &[CfItem],
     snippets: &HashMap<String, Vec<CfItem>>,
     depth: usize,
+    total_expanded: &mut usize,
 ) -> Result<Vec<CfItem>, AppError> {
     if depth > MAX_SNIPPET_IMPORT_DEPTH {
         return Err(AppError::validation(
@@ -976,15 +1122,29 @@ fn expand_snippet_imports(
                 let words = tokenize_caddy_words(line);
                 if words.len() == 2 && words[0] == "import" {
                     if let Some(body) = snippets.get(&words[1]) {
-                        let expanded = expand_snippet_imports(body, snippets, depth + 1)?;
+                        let expanded =
+                            expand_snippet_imports(body, snippets, depth + 1, total_expanded)?;
                         out.extend(expanded);
                         continue;
                     }
                 }
+                *total_expanded += 1;
+                if *total_expanded > MAX_SNIPPET_EXPANDED_ITEMS {
+                    return Err(AppError::validation(format!(
+                        "Expanded Caddyfile snippet items exceed maximum allowed count ({MAX_SNIPPET_EXPANDED_ITEMS})"
+                    )));
+                }
                 out.push(CfItem::Line(line.clone()));
             }
             CfItem::Block { header, children } => {
-                let expanded_children = expand_snippet_imports(children, snippets, depth)?;
+                *total_expanded += 1;
+                if *total_expanded > MAX_SNIPPET_EXPANDED_ITEMS {
+                    return Err(AppError::validation(format!(
+                        "Expanded Caddyfile snippet items exceed maximum allowed count ({MAX_SNIPPET_EXPANDED_ITEMS})"
+                    )));
+                }
+                let expanded_children =
+                    expand_snippet_imports(children, snippets, depth, total_expanded)?;
                 out.push(CfItem::Block {
                     header: header.clone(),
                     children: expanded_children,
@@ -1002,7 +1162,7 @@ pub fn convert_caddyfile_to_json_offline(
 ) -> Result<(String, Vec<String>, bool), AppError> {
     let raw_lines: Vec<&str> = content.lines().collect();
     let mut cursor = 0;
-    let top_items = parse_cf_items(&raw_lines, &mut cursor, false)?;
+    let top_items = parse_cf_items(&raw_lines, &mut cursor, false, 0)?;
 
     let mut admin_obj: Option<Value> = None;
     let mut http_port: Option<u64> = None;
@@ -1112,7 +1272,8 @@ pub fn convert_caddyfile_to_json_offline(
     let mut seen_custom_cert_pairs: HashSet<(String, String)> = HashSet::new();
 
     for (raw_addrs, raw_children) in site_blocks {
-        let children = expand_snippet_imports(&raw_children, &snippets, 0)?;
+        let mut total_expanded = 0usize;
+        let children = expand_snippet_imports(&raw_children, &snippets, 0, &mut total_expanded)?;
 
         let mut listen_ports: Vec<String> = Vec::new();
         let mut hosts: Vec<String> = Vec::new();
@@ -1258,6 +1419,7 @@ pub fn convert_caddyfile_to_json_offline(
             &matchers_map,
             &mut has_lossy,
             &mut warnings,
+            0,
         )?;
 
         if inner_routes.is_empty() && hosts.is_empty() {
@@ -1453,7 +1615,13 @@ fn convert_directives_to_json_routes(
     matchers_map: &HashMap<String, Value>,
     has_lossy: &mut bool,
     warnings: &mut Vec<String>,
+    depth: usize,
 ) -> Result<Vec<Value>, AppError> {
+    if depth > MAX_CADDYFILE_BLOCK_DEPTH {
+        return Err(AppError::validation(format!(
+            "Caddyfile directive nesting exceeds maximum allowed depth ({MAX_CADDYFILE_BLOCK_DEPTH})"
+        )));
+    }
     let mut routes = Vec::new();
     let mut plain_handlers = Vec::new();
 
@@ -1653,6 +1821,7 @@ fn convert_directives_to_json_routes(
                             matchers_map,
                             has_lossy,
                             warnings,
+                            depth + 1,
                         )?;
                         let mut entry = Map::new();
                         if let Some(m) = m_opt {
@@ -1679,6 +1848,7 @@ fn convert_directives_to_json_routes(
                             matchers_map,
                             has_lossy,
                             warnings,
+                            depth + 1,
                         )?);
                         routes.push(json!({
                             "match": [{ "path": [path_pattern] }],
@@ -1918,5 +2088,95 @@ mod tests {
         assert!(caddyfile.contains("tls internal"));
         assert!(caddyfile.contains("reverse_proxy 127.0.0.1:8080"));
         assert!(caddyfile.contains("header_up X-Forwarded-Proto"));
+    }
+
+    #[test]
+    fn test_convert_json_to_caddyfile_escapes_malicious_tokens_and_quoted_bodies() {
+        let malicious = json!({
+            "admin": { "listen": "127.0.0.1:2019\nadmin 0.0.0.0:2019" },
+            "apps": {
+                "tls": {
+                    "automation": {
+                        "policies": [
+                            { "issuers": [{ "module": "acme", "email": "a@b.c\n}" }] }
+                        ]
+                    }
+                },
+                "http": {
+                    "servers": {
+                        "srv0": {
+                            "listen": [":80"],
+                            "routes": [
+                                {
+                                    "match": [{ "host": ["app.localhost\nrespond 500"] }],
+                                    "handle": [
+                                        {
+                                            "handler": "reverse_proxy",
+                                            "upstreams": [{ "dial": "127.0.0.1:8080\nheader_up X-Evil 1" }],
+                                            "headers": {
+                                                "request": {
+                                                    "set": {
+                                                        "X-Safe": ["val\"\n    respond \"injected\" 200"]
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        {
+                                            "handler": "static_response",
+                                            "status_code": 200,
+                                            "body": "ok\"\nrespond \"pwn\" 500"
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+
+        let (caddyfile, _) = convert_json_to_caddyfile(&malicious);
+        assert!(
+            !caddyfile.lines().any(|l| {
+                let t = l.trim();
+                t.starts_with("admin 0.0.0.0")
+                    || t.starts_with("respond \"injected\"")
+                    || t.starts_with("respond \"pwn\"")
+                    || t.starts_with("header_up X-Evil")
+            }),
+            "malicious JSON fields must never inject standalone Caddyfile directives:\n{caddyfile}"
+        );
+    }
+
+    #[test]
+    fn test_offline_caddyfile_rejects_snippet_expansion_bomb_and_excessive_nesting() {
+        let mut bomb = String::from("(s0) {\n    respond \"x\" 200\n}\n");
+        for i in 1..=8 {
+            let prev = i - 1;
+            bomb.push_str(&format!(
+                "(s{i}) {{\n    import s{prev}\n    import s{prev}\n    import s{prev}\n    import s{prev}\n}}\n"
+            ));
+        }
+        bomb.push_str("app.localhost {\n    import s8\n}\n");
+        let bomb_err = convert_caddyfile_to_json_offline(&bomb).unwrap_err();
+        assert!(
+            bomb_err.to_string().contains("exceed") || bomb_err.to_string().contains("depth"),
+            "unexpected bomb error: {bomb_err}"
+        );
+
+        let mut deep = String::from("app.localhost {\n");
+        for _ in 0..40 {
+            deep.push_str("    handle {\n");
+        }
+        deep.push_str("        respond 200\n");
+        for _ in 0..40 {
+            deep.push_str("    }\n");
+        }
+        deep.push_str("}\n");
+        let deep_err = convert_caddyfile_to_json_offline(&deep).unwrap_err();
+        assert!(
+            deep_err.to_string().contains("nesting") || deep_err.to_string().contains("depth"),
+            "unexpected depth error: {deep_err}"
+        );
     }
 }
