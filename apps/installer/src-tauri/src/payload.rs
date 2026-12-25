@@ -784,16 +784,16 @@ fn create_exclusive_payload_temp_file() -> InstallerResult<VerifiedPayloadFile> 
     let sddl_w: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
     let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
     let mut sd_size = 0u32;
-    if unsafe {
+    // SAFETY: `sddl_w` is NUL-terminated UTF-16 SDDL; `sd` receives a `LocalAlloc` descriptor freed below via `LocalFree`.
+    let sd_ok = unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
             sddl_w.as_ptr(),
             SDDL_REVISION_1,
             &mut sd,
             &mut sd_size,
         )
-    } == 0
-        || sd.is_null()
-    {
+    };
+    if sd_ok == 0 || sd.is_null() {
         return Err(InstallerError::system(
             "Failed constructing restricted SDDL for payload buffer",
         ));
@@ -831,10 +831,12 @@ fn create_exclusive_payload_temp_file() -> InstallerResult<VerifiedPayloadFile> 
         )
     };
     let err = if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        // SAFETY: Reading Win32 error immediately after failed `CreateFileW` on the same thread.
         unsafe { GetLastError() }
     } else {
         0
     };
+    // SAFETY: `sd` was allocated by `ConvertStringSecurityDescriptorToSecurityDescriptorW` and is non-null.
     unsafe { LocalFree(sd as HLOCAL) };
 
     if handle == INVALID_HANDLE_VALUE || handle.is_null() {
@@ -843,8 +845,8 @@ fn create_exclusive_payload_temp_file() -> InstallerResult<VerifiedPayloadFile> 
             temp_path.display()
         )));
     }
-    // SAFETY: `handle` is a valid exclusive Win32 handle owned by this `File`.
     Ok(VerifiedPayloadFile {
+        // SAFETY: `handle` is a valid exclusive Win32 handle owned by this `File`.
         file: unsafe { File::from_raw_handle(handle.cast()) },
     })
 }

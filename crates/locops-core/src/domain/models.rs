@@ -305,6 +305,15 @@ impl UpstreamTarget {
         })
     }
 
+    /// Returns the default local loopback upstream (`127.0.0.1:80`).
+    #[must_use]
+    pub fn loopback_default() -> Self {
+        Self {
+            host: "127.0.0.1".to_string(),
+            port: 80,
+        }
+    }
+
     /// Returns the upstream host.
     #[must_use]
     pub fn host(&self) -> &str {

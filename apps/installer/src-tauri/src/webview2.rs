@@ -188,6 +188,7 @@ fn is_webview2_present() -> bool {
         };
         if rc_size == 0 && val_type == REG_SZ && (4..=1024).contains(&byte_len) {
             let mut buf = vec![0u16; (byte_len as usize / 2) + 1];
+            // SAFETY: `buf` is sized in u16 units covering `byte_len` bytes for `REG_SZ`.
             let rc_val = unsafe {
                 RegQueryValueExW(
                     hkey,
@@ -198,6 +199,7 @@ fn is_webview2_present() -> bool {
                     &mut byte_len,
                 )
             };
+            // SAFETY: Closing `hkey` opened by `RegOpenKeyExW`.
             unsafe { RegCloseKey(hkey) };
             if rc_val == 0 {
                 let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
@@ -267,6 +269,7 @@ fn query_winhttp_location(request: *mut std::ffi::c_void) -> InstallerResult<Str
         .map_err(InstallerError::system)?
     };
     if ok_probe == 0 {
+        // SAFETY: Querying Win32 error immediately after failed `WinHttpQueryHeaders` on same thread.
         let err = unsafe { GetLastError() };
         if err != ERROR_INSUFFICIENT_BUFFER || needed == 0 || needed > 16 * 1024 {
             return Err(InstallerError::system(format!(
@@ -275,6 +278,7 @@ fn query_winhttp_location(request: *mut std::ffi::c_void) -> InstallerResult<Str
         }
     }
     let mut buf = vec![0u16; (needed as usize / 2) + 1];
+    // SAFETY: `buf` byte length exceeds `needed` bytes for receiving `Location` UTF-16 header.
     let ok = unsafe {
         crate::win_dyn::winhttp::winhttp_query_headers(
             request,
@@ -326,6 +330,7 @@ fn download_with_winhttp(
         .map_err(InstallerError::system)?
     };
     if session_raw.is_null() {
+        // SAFETY: Querying Win32 error immediately after failed `WinHttpOpen`.
         let err = unsafe { GetLastError() };
         return Err(InstallerError::system(format!(
             "WinHttpOpen failed for WebView2 Bootstrapper (code {err})"
@@ -334,6 +339,7 @@ fn download_with_winhttp(
     let session = WinHttpHandle(session_raw);
 
     let tls_pref = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+    // SAFETY: Configuring TLS 1.2/1.3 protocols on valid `session.0` WinHTTP handle.
     let ok_tls = unsafe {
         crate::win_dyn::winhttp::winhttp_set_option(
             session.0,
@@ -346,6 +352,7 @@ fn download_with_winhttp(
     if ok_tls == 0 {
         // Older Windows 10 builds without TLS 1.3 flag support fall back to strict TLS 1.2.
         let tls12 = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+        // SAFETY: Setting TLS 1.2 protocol fallback on valid `session.0` handle.
         unsafe {
             let _ = crate::win_dyn::winhttp::winhttp_set_option(
                 session.0,
@@ -355,6 +362,7 @@ fn download_with_winhttp(
             );
         }
     }
+    // SAFETY: Setting bounded WinHTTP connect/send/receive timeouts on valid `session.0`.
     unsafe {
         let _ = crate::win_dyn::winhttp::winhttp_set_timeouts(
             session.0, 15_000, 15_000, 30_000, 90_000,
@@ -371,11 +379,13 @@ fn download_with_winhttp(
         }
 
         let host_w = to_wide_null(&host);
+        // SAFETY: Opening WinHTTP connection to validated host via `session.0`.
         let connect_raw = unsafe {
             crate::win_dyn::winhttp::winhttp_connect(session.0, host_w.as_ptr(), port, 0)
                 .map_err(InstallerError::system)?
         };
         if connect_raw.is_null() {
+            // SAFETY: Reading Win32 error immediately after failed `WinHttpConnect`.
             let err = unsafe { GetLastError() };
             return Err(InstallerError::system(format!(
                 "Failed connecting to '{host}' (WinHTTP error {err})"
@@ -385,6 +395,7 @@ fn download_with_winhttp(
 
         let verb_w = to_wide_null("GET");
         let path_w = to_wide_null(&path);
+        // SAFETY: Opening HTTPS request handle on valid `connect.0` using NUL-terminated UTF-16 verb/path.
         let request_raw = unsafe {
             crate::win_dyn::winhttp::winhttp_open_request(
                 connect.0,
@@ -398,6 +409,7 @@ fn download_with_winhttp(
             .map_err(InstallerError::system)?
         };
         if request_raw.is_null() {
+            // SAFETY: Reading Win32 error immediately after failed `WinHttpOpenRequest`.
             let err = unsafe { GetLastError() };
             return Err(InstallerError::system(format!(
                 "WinHttpOpenRequest failed for '{host}' (WinHTTP error {err})"
@@ -406,6 +418,7 @@ fn download_with_winhttp(
         let request = WinHttpHandle(request_raw);
 
         let disable_redirects = WINHTTP_DISABLE_REDIRECTS;
+        // SAFETY: Disabling automatic HTTP redirects on `request.0` so each hop is validated.
         let ok_noredir = unsafe {
             crate::win_dyn::winhttp::winhttp_set_option(
                 request.0,
@@ -416,12 +429,14 @@ fn download_with_winhttp(
             .map_err(InstallerError::system)?
         };
         if ok_noredir == 0 {
+            // SAFETY: Reading Win32 error immediately after failed `WinHttpSetOption`.
             let err = unsafe { GetLastError() };
             return Err(InstallerError::system(format!(
                 "Failed enforcing manual WinHTTP redirect policy (code {err})"
             )));
         }
 
+        // SAFETY: Sending HTTPS request on valid `request.0`.
         let ok_send = unsafe {
             crate::win_dyn::winhttp::winhttp_send_request(
                 request.0,
@@ -435,17 +450,20 @@ fn download_with_winhttp(
             .map_err(InstallerError::system)?
         };
         if ok_send == 0 {
+            // SAFETY: Reading Win32 error immediately after failed `WinHttpSendRequest`.
             let err = unsafe { GetLastError() };
             return Err(InstallerError::system(format!(
                 "Failed sending WebView2 Bootstrapper request (WinHTTP error {err})"
             )));
         }
 
+        // SAFETY: Receiving WinHTTP response headers on valid `request.0`.
         let ok_recv = unsafe {
             crate::win_dyn::winhttp::winhttp_receive_response(request.0, std::ptr::null_mut())
                 .map_err(InstallerError::system)?
         };
         if ok_recv == 0 {
+            // SAFETY: Reading Win32 error immediately after failed `WinHttpReceiveResponse`.
             let err = unsafe { GetLastError() };
             return Err(InstallerError::system(format!(
                 "Failed receiving WebView2 Bootstrapper response (WinHTTP error {err})"
@@ -454,6 +472,7 @@ fn download_with_winhttp(
 
         let mut status_code: u32 = 0;
         let mut status_len = std::mem::size_of::<u32>() as u32;
+        // SAFETY: Reading numeric HTTP status code into stack `status_code`.
         let ok_status = unsafe {
             crate::win_dyn::winhttp::winhttp_query_headers(
                 request.0,
@@ -490,6 +509,7 @@ fn download_with_winhttp(
 
         let mut content_len: u64 = 0;
         let mut cl_size = std::mem::size_of::<u64>() as u32;
+        // SAFETY: Querying 64-bit `Content-Length` header into `content_len` on valid `request.0`.
         let has_cl = unsafe {
             crate::win_dyn::winhttp::winhttp_query_headers(
                 request.0,
@@ -511,6 +531,7 @@ fn download_with_winhttp(
         let mut buf = [0u8; 32 * 1024];
         loop {
             let mut read_len = 0u32;
+            // SAFETY: Reading bounded HTTP body chunk into aligned stack `buf`.
             let ok_read = unsafe {
                 crate::win_dyn::winhttp::winhttp_read_data(
                     request.0,
@@ -521,6 +542,7 @@ fn download_with_winhttp(
                 .map_err(InstallerError::system)?
             };
             if ok_read == 0 {
+                // SAFETY: Reading Win32 error immediately after failed `WinHttpReadData`.
                 let err = unsafe { GetLastError() };
                 return Err(InstallerError::io(format!(
                     "Failed reading WebView2 stream (WinHTTP error {err})"
@@ -580,6 +602,7 @@ fn create_exclusive_bootstrapper_file(path: &std::path::Path) -> InstallerResult
         )
     };
     if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        // SAFETY: Reading Win32 error immediately after failed `CreateFileW`.
         let err = unsafe { GetLastError() };
         return Err(InstallerError::io(format!(
             "Failed creating WebView2 installer '{}' (Win32 error {err})",
@@ -619,6 +642,7 @@ fn open_shared_read_lock(path: &std::path::Path) -> InstallerResult<std::fs::Fil
         )
     };
     if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        // SAFETY: Reading Win32 error immediately after failed `CreateFileW`.
         let err = unsafe { GetLastError() };
         return Err(InstallerError::io(format!(
             "Failed locking WebView2 installer '{}' for verification (Win32 error {err})",
@@ -758,6 +782,7 @@ pub(crate) fn verify_authenticode_signature(
     }
 
     // Verify Microsoft Root chain policy and Microsoft signer identity while state handle is open.
+    // SAFETY: `guard.wvt.hWVTStateData` is a valid non-null WinTrust state handle until `guard` drops.
     let prov_data = unsafe {
         crate::win_dyn::wintrust::wt_helper_prov_data_from_state_data(guard.wvt.hWVTStateData)
             .map_err(InstallerError::system)?
@@ -767,10 +792,12 @@ pub(crate) fn verify_authenticode_signature(
             "WebView2 Authenticode state data was empty",
         ));
     }
+    // SAFETY: `prov_data` is non-null and owned by `guard.wvt.hWVTStateData`.
     let prov_sgnr = unsafe {
         crate::win_dyn::wintrust::wt_helper_get_prov_signer_from_chain(prov_data, 0, 0, 0)
             .map_err(InstallerError::system)?
     };
+    // SAFETY: Checked `prov_sgnr.is_null()` before dereferencing `(*prov_sgnr).pChainContext`.
     if prov_sgnr.is_null() || unsafe { (*prov_sgnr).pChainContext.is_null() } {
         return Err(InstallerError::integrity(
             "WebView2 Authenticode signature is missing signer certificate chain",
@@ -789,6 +816,7 @@ pub(crate) fn verify_authenticode_signature(
         lElementIndex: 0,
         pvExtraPolicyStatus: std::ptr::null_mut(),
     };
+    // SAFETY: `(*prov_sgnr).pChainContext` and `policy_para`/`policy_status` are valid initialized structs.
     let policy_ok = unsafe {
         crate::win_dyn::crypt32::cert_verify_certificate_chain_policy(
             CERT_CHAIN_POLICY_MICROSOFT_ROOT,
@@ -805,16 +833,19 @@ pub(crate) fn verify_authenticode_signature(
         )));
     }
 
+    // SAFETY: `prov_sgnr` is non-null and valid within `guard.wvt.hWVTStateData`.
     let prov_cert = unsafe {
         crate::win_dyn::wintrust::wt_helper_get_prov_cert_from_chain(prov_sgnr, 0)
             .map_err(InstallerError::system)?
     };
+    // SAFETY: Checked `prov_cert.is_null()` before dereferencing `(*prov_cert).pCert`.
     if prov_cert.is_null() || unsafe { (*prov_cert).pCert.is_null() } {
         return Err(InstallerError::integrity(
             "WebView2 Authenticode signer certificate context was missing",
         ));
     }
     let mut signer_buf = [0u16; 256];
+    // SAFETY: `(*prov_cert).pCert` is non-null; `signer_buf` receives up to 256 UTF-16 code units.
     let chars = unsafe {
         crate::win_dyn::crypt32::cert_get_name_string_w(
             (*prov_cert).pCert,

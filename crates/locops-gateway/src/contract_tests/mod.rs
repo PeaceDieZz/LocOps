@@ -1,4 +1,5 @@
 //! Reusable generic contract test suite validating any GatewayProviderPort implementation.
+#![allow(clippy::unwrap_used)]
 
 use locops_core::domain::{DomainName, ProjectId, Route, TlsMode, UpstreamTarget};
 use locops_core::ports::GatewayProviderPort;

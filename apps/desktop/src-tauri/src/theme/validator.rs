@@ -107,7 +107,10 @@ pub fn is_safe_color_value(val: &str) -> bool {
         && lower.ends_with(')');
 
     if is_fn_color {
-        let inner = &lower[lower.find('(').unwrap() + 1..lower.len() - 1];
+        let Some(open_idx) = lower.find('(') else {
+            return false;
+        };
+        let inner = &lower[open_idx + 1..lower.len() - 1];
         // Inner characters must only be digits, commas, periods, spaces, percent signs, or slashes (modern CSS)
         return inner.chars().all(|c| {
             c.is_ascii_digit() || c == ',' || c == '.' || c == ' ' || c == '%' || c == '/'

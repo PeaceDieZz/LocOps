@@ -125,10 +125,12 @@ fn current_user_sid_string() -> InstallerResult<String> {
     }
 
     let mut needed = 0u32;
+    // SAFETY: Probing required `TOKEN_USER` buffer size for open `token`.
     unsafe {
         GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
     }
     if needed == 0 {
+        // SAFETY: `token` is an open handle from `OpenProcessToken`.
         unsafe { CloseHandle(token) };
         return Err(crate::error::InstallerError::system(
             "Failed querying token user size",
@@ -136,6 +138,7 @@ fn current_user_sid_string() -> InstallerResult<String> {
     }
 
     let mut buf = vec![0u8; needed as usize];
+    // SAFETY: `buf` has size `needed` bytes for receiving `TOKEN_USER` output.
     let ok_info = unsafe {
         GetTokenInformation(
             token,
@@ -145,6 +148,7 @@ fn current_user_sid_string() -> InstallerResult<String> {
             &mut needed,
         )
     };
+    // SAFETY: `token` is an open handle from `OpenProcessToken`.
     unsafe { CloseHandle(token) };
     if ok_info == 0 {
         return Err(crate::error::InstallerError::system(
@@ -152,13 +156,16 @@ fn current_user_sid_string() -> InstallerResult<String> {
         ));
     }
 
+    // SAFETY: `buf` holds a valid initialized `TOKEN_USER` populated by `GetTokenInformation`.
     let user = unsafe { &*(buf.as_ptr().cast::<TOKEN_USER>()) };
     let mut sid_w: *mut u16 = std::ptr::null_mut();
+    // SAFETY: `user.User.Sid` points inside `buf`; `sid_w` receives a `LocalAlloc` UTF-16 SID freed below.
     if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut sid_w) } == 0 || sid_w.is_null() {
         return Err(crate::error::InstallerError::system(
             "Failed converting user SID to string",
         ));
     }
+    // SAFETY: `sid_w` is non-null NUL-terminated UTF-16 allocated by `ConvertSidToStringSidW`, freed with `LocalFree`.
     let sid_str = unsafe {
         let mut len = 0usize;
         while *sid_w.add(len) != 0 {
@@ -201,6 +208,7 @@ pub fn write_new_no_reparse_file(path: &Path, bytes: &[u8]) -> InstallerResult<(
             )
         };
         if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+            // SAFETY: Querying error code immediately after failed `CreateFileW`.
             let err = unsafe { GetLastError() };
             return Err(crate::error::InstallerError::io(format!(
                 "Failed creating exclusive file '{}' (Win32 error {err})",
@@ -271,6 +279,7 @@ pub fn read_bounded_no_reparse_file(path: &Path, max_bytes: u64) -> InstallerRes
             )
         };
         if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+            // SAFETY: Querying error code immediately after failed `CreateFileW`.
             let err = unsafe { GetLastError() };
             return Err(crate::error::InstallerError::io(format!(
                 "Failed opening '{}' (Win32 error {err})",
@@ -317,6 +326,7 @@ pub fn is_process_elevated() -> bool {
 
     let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
     let mut return_len = 0u32;
+    // SAFETY: Querying `TokenElevation` on open `token` into aligned stack `TOKEN_ELEVATION`.
     let ok = unsafe {
         GetTokenInformation(
             token,
@@ -375,6 +385,7 @@ fn verify_restricted_temp_dir_acl(dir: &Path) -> InstallerResult<()> {
     }
 
     let mut sd_buf = vec![0u8; needed as usize];
+    // SAFETY: `sd_buf` is sized to `needed` bytes for receiving `SECURITY_DESCRIPTOR`.
     let ok = unsafe {
         GetFileSecurityW(
             dir_w.as_ptr(),
@@ -395,6 +406,7 @@ fn verify_restricted_temp_dir_acl(dir: &Path) -> InstallerResult<()> {
     // 1. Verify owner is Built-in Administrators, SYSTEM, or current token user
     let mut owner_sid: PSID = std::ptr::null_mut();
     let mut owner_defaulted: i32 = 0;
+    // SAFETY: `sd` is an initialized security descriptor inside `sd_buf`.
     if unsafe { GetSecurityDescriptorOwner(sd, &mut owner_sid, &mut owner_defaulted) } == 0
         || owner_sid.is_null()
     {
@@ -403,21 +415,25 @@ fn verify_restricted_temp_dir_acl(dir: &Path) -> InstallerResult<()> {
         ));
     }
 
+    // SAFETY: `owner_sid` points inside `sd_buf` and `IsWellKnownSid` validates well-known SIDs safely.
     let mut owner_ok = unsafe {
         IsWellKnownSid(owner_sid, WinBuiltinAdministratorsSid) != 0
             || IsWellKnownSid(owner_sid, WinLocalSystemSid) != 0
     };
     if !owner_ok {
         let mut token: HANDLE = std::ptr::null_mut();
+        // SAFETY: Opening current process token with `TOKEN_QUERY`.
         if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } != 0
             && !token.is_null()
         {
             let mut t_need = 0u32;
+            // SAFETY: Probing required `TOKEN_USER` buffer size for `token`.
             unsafe {
                 GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut t_need);
             }
             if t_need > 0 {
                 let mut tbuf = vec![0u8; t_need as usize];
+                // SAFETY: `tbuf` is `t_need` bytes large for `TOKEN_USER` output.
                 if unsafe {
                     GetTokenInformation(
                         token,
@@ -428,10 +444,13 @@ fn verify_restricted_temp_dir_acl(dir: &Path) -> InstallerResult<()> {
                     )
                 } != 0
                 {
+                    // SAFETY: `tbuf` holds a valid `TOKEN_USER` populated by `GetTokenInformation`.
                     let tu = unsafe { &*(tbuf.as_ptr().cast::<TOKEN_USER>()) };
+                    // SAFETY: Both `owner_sid` and `tu.User.Sid` are valid initialized SIDs.
                     owner_ok = unsafe { EqualSid(owner_sid, tu.User.Sid) != 0 };
                 }
             }
+            // SAFETY: Closing token handle opened above.
             unsafe { CloseHandle(token) };
         }
     }
@@ -444,6 +463,7 @@ fn verify_restricted_temp_dir_acl(dir: &Path) -> InstallerResult<()> {
     // 2. Require a protected DACL with no World / Authenticated Users / Users allow ACEs
     let mut control: u16 = 0;
     let mut rev: u32 = 0;
+    // SAFETY: `sd` is an initialized security descriptor; reading its control flags.
     if unsafe { GetSecurityDescriptorControl(sd, &mut control, &mut rev) } == 0
         || (control & SE_DACL_PROTECTED) == 0
     {
@@ -455,6 +475,7 @@ fn verify_restricted_temp_dir_acl(dir: &Path) -> InstallerResult<()> {
     let mut dacl_present: i32 = 0;
     let mut dacl: *mut windows_sys::Win32::Security::ACL = std::ptr::null_mut();
     let mut dacl_defaulted: i32 = 0;
+    // SAFETY: `dacl` borrows inside `sd_buf` when `dacl_present != 0`.
     if unsafe { GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl, &mut dacl_defaulted) }
         == 0
         || dacl_present == 0
@@ -470,6 +491,7 @@ fn verify_restricted_temp_dir_acl(dir: &Path) -> InstallerResult<()> {
         AclBytesInUse: 0,
         AclBytesFree: 0,
     };
+    // SAFETY: Querying `ACL_SIZE_INFORMATION` for valid non-null `dacl` in `sd_buf`.
     if unsafe {
         GetAclInformation(
             dacl,
@@ -486,11 +508,14 @@ fn verify_restricted_temp_dir_acl(dir: &Path) -> InstallerResult<()> {
 
     for idx in 0..acl_info.AceCount {
         let mut ace_ptr: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `idx < acl_info.AceCount`; `ace_ptr` points inside `dacl` in `sd_buf`.
         if unsafe { GetAce(dacl, idx, &mut ace_ptr) } != 0 && !ace_ptr.is_null() {
+            // SAFETY: Inspecting leading `ACE_HEADER`; `SidStart` is read only when `AceType == 0`.
             let ace = unsafe { &*(ace_ptr.cast::<ACCESS_ALLOWED_ACE>()) };
             // ACE_HEADER.AceType == 0 (`ACCESS_ALLOWED_ACE_TYPE`)
             if ace.Header.AceType == 0 {
                 let sid_ptr = (&raw const ace.SidStart) as PSID;
+                // SAFETY: `sid_ptr` points to the trailing SID field of the allow ACE.
                 let unsafe_sid = unsafe {
                     IsWellKnownSid(sid_ptr, WinWorldSid) != 0
                         || IsWellKnownSid(sid_ptr, WinAuthenticatedUserSid) != 0
@@ -543,6 +568,7 @@ pub fn create_restricted_temp_dir(prefix: &str) -> InstallerResult<RestrictedTem
     let sddl_w: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
     let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
     let mut sd_size: u32 = 0;
+    // SAFETY: `sddl_w` is NUL-terminated UTF-16 SDDL; `sd` receives a `LocalAlloc` descriptor freed below.
     if unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
             sddl_w.as_ptr(),
@@ -576,13 +602,15 @@ pub fn create_restricted_temp_dir(prefix: &str) -> InstallerResult<RestrictedTem
         bInheritHandle: 0,
     };
 
-    // Atomically create directory with restricted SECURITY_ATTRIBUTES (no create-then-ACL race window)
+    // SAFETY: Atomically creates directory with restricted `SECURITY_ATTRIBUTES`; `sd` is valid until `LocalFree` below.
     let ok_create = unsafe { CreateDirectoryW(target_w.as_ptr(), &sa) };
     let err = if ok_create == 0 {
+        // SAFETY: Querying Win32 error immediately after failed `CreateDirectoryW`.
         unsafe { GetLastError() }
     } else {
         0
     };
+    // SAFETY: `sd` is a valid non-null pointer allocated by `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
     unsafe { LocalFree(sd as HLOCAL) };
 
     if ok_create == 0 {
@@ -694,8 +722,10 @@ pub fn run_elevated_worker(
     sei.lpDirectory = sys32_w.as_ptr();
     sei.nShow = SW_HIDE;
 
+    // SAFETY: Calling Win32 `ShellExecuteExW` with initialized `SHELLEXECUTEINFOW`.
     let ok = unsafe { ShellExecuteExW(&mut sei) };
     if ok == 0 {
+        // SAFETY: Querying Win32 error immediately after failed `ShellExecuteExW`.
         let code = unsafe { GetLastError() };
         if code == ERROR_CANCELLED {
             return Err(crate::error::InstallerError::cancelled(
@@ -713,11 +743,12 @@ pub fn run_elevated_worker(
         ));
     }
 
-    // Wait synchronously for the short-lived elevated worker process to complete.
+    // SAFETY: `sei.hProcess` is a non-null owned process handle returned with `SEE_MASK_NOCLOSEPROCESS`.
     unsafe {
         WaitForSingleObject(sei.hProcess, INFINITE);
     }
     let mut exit_code: u32 = 1;
+    // SAFETY: `sei.hProcess` is still valid; reading exit code and closing handle once.
     unsafe {
         GetExitCodeProcess(sei.hProcess, &mut exit_code);
         CloseHandle(sei.hProcess);

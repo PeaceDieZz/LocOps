@@ -23,6 +23,7 @@ fn load_system32_dll(name: &str) -> Result<HMODULE, String> {
         )
     };
     if module.is_null() {
+        // SAFETY: Querying Win32 error immediately after failed `LoadLibraryExW` on the same thread.
         let err = unsafe { GetLastError() };
         return Err(format!(
             "Failed loading System32 DLL '{name}' (Win32 error {err})"

@@ -19,3 +19,7 @@ zeroize = "1.8"
 [dev-dependencies]
 tempfile = "3"
 
+
+[lints.clippy]
+unwrap_used = "deny"
+undocumented_unsafe_blocks = "deny"

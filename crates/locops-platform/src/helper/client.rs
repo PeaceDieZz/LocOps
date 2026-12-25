@@ -408,8 +408,10 @@ impl OutOfProcessHelperClient {
             sei.lpDirectory = dir_w.as_ptr();
             sei.nShow = SW_HIDE;
 
+            // SAFETY: Calling Win32 `ShellExecuteExW` with populated `SHELLEXECUTEINFOW`.
             let ok = unsafe { ShellExecuteExW(&mut sei) };
             if ok == 0 {
+                // SAFETY: Calling Win32 `GetLastError` immediately after failed `ShellExecuteExW` on the same thread.
                 let err = unsafe { GetLastError() };
                 if err == ERROR_CANCELLED {
                     tracing::warn!("Windows UAC elevation prompt was cancelled by user");
@@ -435,10 +437,10 @@ impl OutOfProcessHelperClient {
             }
         }
         let process_guard = ProcessHandleGuard(h_process);
-        // SAFETY: `process_guard.0` is null or a valid child process handle from `ShellExecuteExW`.
         let server_pid = if process_guard.0.is_null() {
             0
         } else {
+            // SAFETY: `process_guard.0` is a valid non-null child process handle from `ShellExecuteExW`.
             unsafe { GetProcessId(process_guard.0) }
         };
         if server_pid == 0 {

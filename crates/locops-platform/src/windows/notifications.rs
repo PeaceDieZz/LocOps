@@ -103,11 +103,13 @@ fn read_shortcut_target(shortcut_path: &Path) -> Option<PathBuf> {
         unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()? };
     let persist: IPersistFile = windows::core::Interface::cast(&link).ok()?;
     let wide_path = to_wide_null(&shortcut_path.to_string_lossy());
+    // SAFETY: `wide_path` is NUL-terminated UTF-16; COM `IPersistFile::Load` reads from it synchronously.
     unsafe {
         persist.Load(PCWSTR(wide_path.as_ptr()), STGM_READ).ok()?;
     }
 
     let mut target_buf = vec![0u16; MAX_PATH as usize + 1];
+    // SAFETY: `target_buf` is a mutable UTF-16 buffer of size `MAX_PATH + 1`; `GetPath` writes at most that many code units.
     unsafe {
         link.GetPath(&mut target_buf, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)
             .ok()?;
@@ -135,11 +137,14 @@ fn read_shortcut_aumid(shortcut_path: &Path) -> Option<String> {
         unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()? };
     let persist: IPersistFile = windows::core::Interface::cast(&link).ok()?;
     let wide_path = to_wide_null(&shortcut_path.to_string_lossy());
+    // SAFETY: `wide_path` is NUL-terminated UTF-16; `IPersistFile::Load` reads it synchronously.
     unsafe {
         persist.Load(PCWSTR(wide_path.as_ptr()), STGM_READ).ok()?;
     }
     let props: IPropertyStore = windows::core::Interface::cast(&link).ok()?;
+    // SAFETY: `PKEY_APP_USER_MODEL_ID` is a static COM property key; `GetValue` initializes `PROPVARIANT` cleared below.
     let mut val = unsafe { props.GetValue(&PKEY_APP_USER_MODEL_ID).ok()? };
+    // SAFETY: Reading the initialized `PROPVARIANT` union only when `vt == VT_LPWSTR` and checking for null before decoding.
     let result = unsafe {
         if val.Anonymous.Anonymous.vt == VT_LPWSTR {
             let pwstr = val.Anonymous.Anonymous.Anonymous.pwszVal;
@@ -175,12 +180,14 @@ fn read_shortcut_icon_location(shortcut_path: &Path) -> Option<(PathBuf, i32)> {
         unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()? };
     let persist: IPersistFile = windows::core::Interface::cast(&link).ok()?;
     let wide_path = to_wide_null(&shortcut_path.to_string_lossy());
+    // SAFETY: `wide_path` is NUL-terminated UTF-16; `IPersistFile::Load` reads it synchronously.
     unsafe {
         persist.Load(PCWSTR(wide_path.as_ptr()), STGM_READ).ok()?;
     }
 
     let mut icon_buf = vec![0u16; MAX_PATH as usize + 1];
     let mut icon_idx: i32 = 0;
+    // SAFETY: `icon_buf` is a mutable UTF-16 buffer of size `MAX_PATH + 1` and `icon_idx` is a valid out pointer.
     unsafe {
         link.GetIconLocation(&mut icon_buf, &mut icon_idx).ok()?;
     }
@@ -601,6 +608,7 @@ pub fn send_windows_balloon_fallback(
     // Remove the temporary fallback notify icon after Action Center captures the notification.
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(7));
+        // SAFETY: `NOTIFYICONDATAW` is a plain C struct where all-zero initialization is valid before setting `cbSize`.
         let mut del_nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
         del_nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
         del_nid.uID = icon_id;

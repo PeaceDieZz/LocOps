@@ -85,7 +85,7 @@ pub fn probe_upstream_target(host: &str, port: u16, timeout_ms: u64) -> BackendP
         Err(e) => {
             let fallback_port = if port == 0 { 80 } else { port };
             let fallback_target = UpstreamTarget::new("127.0.0.1", fallback_port)
-                .unwrap_or_else(|_| UpstreamTarget::parse("127.0.0.1:80").unwrap());
+                .unwrap_or_else(|_| UpstreamTarget::loopback_default());
             return BackendProbeResult {
                 target: fallback_target,
                 is_reachable: false,

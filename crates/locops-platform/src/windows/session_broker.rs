@@ -442,10 +442,10 @@ impl ElevatedSessionBroker {
         };
 
         let process_guard = (!h_process.is_null()).then_some(OwnedProcessHandle(h_process));
-        // SAFETY: `h_process` is either null or a valid child process handle from `ShellExecuteExW`.
         let server_pid = if h_process.is_null() {
             0
         } else {
+            // SAFETY: `h_process` is a valid non-null child process handle from `ShellExecuteExW`.
             unsafe { GetProcessId(h_process) }
         };
         if server_pid == 0 {

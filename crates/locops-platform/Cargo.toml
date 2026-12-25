@@ -60,3 +60,7 @@ libc = "0.2"
 tempfile = "3"
 rcgen = "0.13"
 
+
+[lints.clippy]
+unwrap_used = "deny"
+undocumented_unsafe_blocks = "deny"

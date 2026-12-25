@@ -623,6 +623,7 @@ mod win32 {
         let sddl_w = to_wide_null(PROTECTED_PROGRAM_DIR_SDDL);
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         let mut sd_size = 0u32;
+        // SAFETY: `sddl_w` is NUL-terminated UTF-16 SDDL; `sd` receives a `LocalAlloc` buffer freed below.
         if unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 sddl_w.as_ptr(),
@@ -633,6 +634,7 @@ mod win32 {
         } == 0
             || sd.is_null()
         {
+            // SAFETY: Querying Win32 error immediately after failed SDDL conversion.
             let err_code = unsafe { GetLastError() };
             return Err(crate::error::InstallerError::system(format!(
                 "Failed constructing protected program directory SDDL (code {err_code})"
@@ -641,10 +643,13 @@ mod win32 {
 
         let admin_sid_w = to_wide_null("S-1-5-32-544");
         let mut admin_sid: PSID = std::ptr::null_mut();
+        // SAFETY: `admin_sid_w` is NUL-terminated UTF-16; `admin_sid` receives a `LocalAlloc` SID freed below.
         if unsafe { ConvertStringSidToSidW(admin_sid_w.as_ptr(), &mut admin_sid) } == 0
             || admin_sid.is_null()
         {
+            // SAFETY: Querying Win32 error immediately after failed SID conversion and freeing `sd`.
             let err_code = unsafe { GetLastError() };
+            // SAFETY: `sd` is non-null from `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
             unsafe { LocalFree(sd as HLOCAL) };
             return Err(crate::error::InstallerError::system(format!(
                 "Failed resolving Administrators SID for ACL ownership (code {err_code})"
@@ -654,10 +659,12 @@ mod win32 {
         let mut dacl_present = 0i32;
         let mut dacl: *mut ACL = std::ptr::null_mut();
         let mut dacl_defaulted = 0i32;
+        // SAFETY: `sd` is an initialized security descriptor; reading its embedded DACL pointer.
         let ok_dacl = unsafe {
             GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl, &mut dacl_defaulted)
         };
         if ok_dacl == 0 || dacl_present == 0 || dacl.is_null() {
+            // SAFETY: Both `admin_sid` and `sd` are non-null `LocalAlloc` pointers.
             unsafe {
                 LocalFree(admin_sid as HLOCAL);
                 LocalFree(sd as HLOCAL);
@@ -668,6 +675,7 @@ mod win32 {
         }
 
         let mut path_w = to_wide_null(&path.to_string_lossy());
+        // SAFETY: `path_w`, `admin_sid`, and `dacl` are valid for the synchronous `SetNamedSecurityInfoW` call.
         let rc = unsafe {
             SetNamedSecurityInfoW(
                 path_w.as_mut_ptr(),
@@ -681,6 +689,7 @@ mod win32 {
                 std::ptr::null(),
             )
         };
+        // SAFETY: Freeing `LocalAlloc` handles allocated above.
         unsafe {
             LocalFree(admin_sid as HLOCAL);
             LocalFree(sd as HLOCAL);
@@ -721,6 +730,7 @@ mod win32 {
             let is_drive_root = dir.parent().is_none();
             let dir_w = to_wide_null(&dir.to_string_lossy());
             let mut needed = 0u32;
+            // SAFETY: Probing required security descriptor byte size for ancestor directory `dir_w`.
             unsafe {
                 GetFileSecurityW(
                     dir_w.as_ptr(),
@@ -737,6 +747,7 @@ mod win32 {
                 )));
             }
             let mut sd_buf = vec![0u8; needed as usize];
+            // SAFETY: `sd_buf` is sized to `needed` bytes for receiving `SECURITY_DESCRIPTOR`.
             if unsafe {
                 GetFileSecurityW(
                     dir_w.as_ptr(),
@@ -757,6 +768,7 @@ mod win32 {
             let mut dacl_present = 0i32;
             let mut dacl: *mut ACL = std::ptr::null_mut();
             let mut dacl_defaulted = 0i32;
+            // SAFETY: `sd` is an initialized self-relative descriptor; `dacl` borrows inside `sd_buf`.
             if unsafe {
                 GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl, &mut dacl_defaulted)
             } == 0
@@ -775,6 +787,7 @@ mod win32 {
                 AclBytesInUse: 0,
                 AclBytesFree: 0,
             };
+            // SAFETY: Reading `ACL_SIZE_INFORMATION` for valid non-null `dacl` in `sd_buf`.
             if unsafe {
                 GetAclInformation(
                     dacl,
@@ -802,9 +815,11 @@ mod win32 {
 
             for idx in 0..acl_info.AceCount {
                 let mut ace_ptr: *mut c_void = std::ptr::null_mut();
+                // SAFETY: `idx < acl_info.AceCount`; `ace_ptr` points inside `dacl` in `sd_buf`.
                 if unsafe { GetAce(dacl, idx, &mut ace_ptr) } == 0 || ace_ptr.is_null() {
                     continue;
                 }
+                // SAFETY: Inspecting leading `ACE_HEADER`; `SidStart` is accessed only after verifying `AceType == 0`.
                 let ace = unsafe { &*(ace_ptr.cast::<ACCESS_ALLOWED_ACE>()) };
                 // Only inspect effective Allow ACEs on the ancestor itself (skip INHERIT_ONLY_ACE).
                 if ace.Header.AceType != 0
@@ -813,6 +828,7 @@ mod win32 {
                     continue;
                 }
                 let sid_ptr = (&raw const ace.SidStart) as PSID;
+                // SAFETY: `sid_ptr` points to the trailing SID field of the allow ACE.
                 let broad_non_admin = unsafe {
                     IsWellKnownSid(sid_ptr, WinWorldSid) != 0
                         || IsWellKnownSid(sid_ptr, WinAuthenticatedUserSid) != 0
@@ -848,6 +864,7 @@ mod win32 {
         }
         let mut val_type: u32 = 0;
         let mut byte_len: u32 = 0;
+        // SAFETY: Querying registry value byte length for open `hkey` and NUL-terminated `name_w`.
         let rc_sz = unsafe {
             RegQueryValueExW(
                 hkey,
@@ -860,6 +877,7 @@ mod win32 {
         };
         let out = if rc_sz == 0 && val_type == REG_SZ && (2..=4096).contains(&byte_len) {
             let mut buf = vec![0u16; (byte_len as usize / 2) + 1];
+            // SAFETY: `buf` byte capacity exceeds `byte_len` for receiving `REG_SZ` UTF-16 data.
             let rc_v = unsafe {
                 RegQueryValueExW(
                     hkey,
@@ -887,6 +905,7 @@ mod win32 {
         } else {
             None
         };
+        // SAFETY: `hkey` was opened by `RegOpenKeyExW` above and is closed once here.
         unsafe { RegCloseKey(hkey) };
         out
     }
@@ -897,7 +916,7 @@ mod win32 {
         }
         let exe_w = to_wide_null(&exe_path.to_string_lossy());
         let mut dummy_handle: u32 = 0;
-        // SAFETY: Querying Win32 PE VERSIONINFO block size and contents via dynamic System32 `version.dll`.
+        // SAFETY: Querying Win32 PE VERSIONINFO block size via dynamic System32 `version.dll`.
         let info_size = unsafe {
             crate::win_dyn::version::get_file_version_info_size_w(exe_w.as_ptr(), &mut dummy_handle)
                 .unwrap_or(0)
@@ -906,6 +925,7 @@ mod win32 {
             return None;
         }
         let mut buf = vec![0u8; info_size as usize];
+        // SAFETY: `buf` has size `info_size` bytes to receive PE version info resource.
         let ok_info = unsafe {
             crate::win_dyn::version::get_file_version_info_w(
                 exe_w.as_ptr(),
@@ -920,6 +940,7 @@ mod win32 {
         let sub_w = to_wide_null("\\");
         let mut val_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
         let mut val_len: u32 = 0;
+        // SAFETY: `buf` contains initialized VERSIONINFO bytes; `val_ptr` borrows into `buf`.
         let ok_query = unsafe {
             crate::win_dyn::version::ver_query_value_w(
                 buf.as_ptr().cast(),
@@ -1739,14 +1760,17 @@ mod win32 {
             reg_write_dword(hkey, "NoModify", 1)?;
             reg_write_dword(hkey, "NoRepair", 1)?;
             reg_write_dword(hkey, "EstimatedSize", estimated_kb)?;
+            // SAFETY: Flushing open registry key `hkey` before closing.
             let _ = unsafe { RegFlushKey(hkey) };
             Ok(())
         })();
+        // SAFETY: Closing `hkey` opened by `RegCreateKeyExW`.
         unsafe { RegCloseKey(hkey) };
         write_uninst_res?;
 
         let app_w = to_wide_null(APP_REG_SUBKEY);
         let mut h_app: HKEY = std::ptr::null_mut();
+        // SAFETY: `app_w` is NUL-terminated UTF-16 subkey path under valid `root`.
         let rc_app = unsafe {
             RegCreateKeyExW(
                 root,
@@ -1770,9 +1794,11 @@ mod win32 {
             reg_write_sz(h_app, "Version", version)?;
             reg_write_dword(h_app, "BundledCaddy", u32::from(bundled_caddy))?;
             reg_write_dword(h_app, "CaddyService", u32::from(caddy_service))?;
+            // SAFETY: Flushing open registry key `h_app` before closing.
             let _ = unsafe { RegFlushKey(h_app) };
             Ok(())
         })();
+        // SAFETY: Closing `h_app` opened by `RegCreateKeyExW`.
         unsafe { RegCloseKey(h_app) };
         write_app_res?;
 
@@ -2796,6 +2822,7 @@ mod win32 {
             let sddl_w = to_wide_null("D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)");
             let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
             let mut sd_size = 0u32;
+            // SAFETY: `sddl_w` is NUL-terminated UTF-16 SDDL; `sd` receives a `LocalAlloc` descriptor freed below.
             if unsafe {
                 ConvertStringSecurityDescriptorToSecurityDescriptorW(
                     sddl_w.as_ptr(),
@@ -2816,12 +2843,15 @@ mod win32 {
                 bInheritHandle: 0,
             };
             let dir_w = to_wide_null(&dir.to_string_lossy());
+            // SAFETY: Creating directory atomically with admin-only `SECURITY_ATTRIBUTES`.
             let ok = unsafe { CreateDirectoryW(dir_w.as_ptr(), &sa) };
             let err = if ok == 0 {
+                // SAFETY: Reading Win32 error immediately after failed `CreateDirectoryW`.
                 unsafe { GetLastError() }
             } else {
                 0
             };
+            // SAFETY: `sd` is a valid non-null descriptor allocated by `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
             unsafe { LocalFree(sd as HLOCAL) };
             if ok == 0 {
                 return Err(crate::error::InstallerError::io(format!(
