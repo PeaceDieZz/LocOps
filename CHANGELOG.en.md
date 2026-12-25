@@ -15,7 +15,6 @@ All user-facing changes starting from the initial public release are documented 
 - **Faster startup & lower memory usage:** secondary screens load on demand and large Caddy log files are tailed efficiently without loading entire files into memory.
 - **Smooth system tray popup opening:** pre-warming the tray menu and waiting for local fonts eliminates the first-open text jump.
 - **Localized backup import preview:** merge conflicts and warning severity badges now respect the active UI language.
-- **Cleaner Appearance settings toolbar:** removed the redundant theme reset button so controls stay neatly aligned.
 - **More reliable Windows auto-updates:** fixed elevation target validation for updater-downloaded installer executables and added logging and error reporting for unattended updates.
 
 ## [0.8.5]
