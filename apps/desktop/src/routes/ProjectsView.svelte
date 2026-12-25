@@ -253,9 +253,7 @@
     if (pickingFolder) return;
     pickingFolder = true;
     try {
-      const selected = await projectService.pickProjectFolder(
-        newProjectRootPath.trim() || null
-      );
+      const selected = await projectService.pickProjectFolder(newProjectRootPath.trim() || null);
       if (selected) {
         newProjectRootPath = selected;
       }

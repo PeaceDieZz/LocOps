@@ -19,13 +19,14 @@
   import type { NavigationView } from '../../types/navigation';
   import ProjectsView from '../../routes/ProjectsView.svelte';
 
-  const LAZY_VIEW_LOADERS: Partial<Record<NavigationView, () => Promise<{ default: Component }>>> = {
-    routes: () => import('../../routes/RoutesView.svelte'),
-    gateway: () => import('../../routes/GatewayView.svelte'),
-    ports: () => import('../../routes/PortsView.svelte'),
-    docker: () => import('../../routes/DockerView.svelte'),
-    settings: () => import('../../routes/SettingsView.svelte'),
-  };
+  const LAZY_VIEW_LOADERS: Partial<Record<NavigationView, () => Promise<{ default: Component }>>> =
+    {
+      routes: () => import('../../routes/RoutesView.svelte'),
+      gateway: () => import('../../routes/GatewayView.svelte'),
+      ports: () => import('../../routes/PortsView.svelte'),
+      docker: () => import('../../routes/DockerView.svelte'),
+      settings: () => import('../../routes/SettingsView.svelte'),
+    };
 
   let loadedViews = $state<Partial<Record<NavigationView, Component>>>({});
   const inFlightViews = new SvelteSet<NavigationView>();
