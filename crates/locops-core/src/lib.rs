@@ -23,3 +23,18 @@ pub use ports::{
     ApplyOutcome, CaTrustPort, CertificateRepositoryPort, GatewayCertificateDiscoveryPort,
     GatewayProviderPort, ProjectRepositoryPort, RouteRepositoryPort, ValidationOutcome,
 };
+
+/// Returns the current UTC Unix timestamp in whole seconds (0 if system clock predates epoch).
+#[must_use]
+pub fn current_epoch_s() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Returns the current UTC Unix timestamp in signed whole seconds for schemas storing `i64`.
+#[must_use]
+pub fn current_epoch_s_i64() -> i64 {
+    i64::try_from(current_epoch_s()).unwrap_or(i64::MAX)
+}

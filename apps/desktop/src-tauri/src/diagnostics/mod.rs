@@ -1,7 +1,7 @@
 //! End-to-end Network Diagnostics and Redacted Bundle Export IPC handlers (LOC-0060).
 
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
@@ -68,12 +68,7 @@ pub struct DiagnosticExportOutcome {
     pub redactions_count: usize,
 }
 
-fn current_epoch_s() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
+use locops_core::current_epoch_s;
 
 fn parse_optional_tls_mode(raw: Option<&str>) -> Option<TlsMode> {
     raw.map(|v| match v.trim().to_ascii_lowercase().as_str() {

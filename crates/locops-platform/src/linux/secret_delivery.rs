@@ -7,12 +7,11 @@ use std::path::{Path, PathBuf};
 
 use locops_core::domain::helper::{DeliveredSecretSnapshot, HelperError, HelperErrorCode};
 use sha2::{Digest, Sha256};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::helper::validator::ALLOWED_SERVICES;
 
 const ENV_MAP_FILENAME: &str = ".env-map.json";
-const MAX_SCRUB_CHUNK_BYTES: usize = 65_536;
 const MAX_SECRET_READ_BYTES: u64 = 128 * 1024;
 
 /// Native Linux manager delivering credentials to isolated service directories with strict 0700/0600 permissions.
@@ -123,31 +122,7 @@ impl LinuxServiceSecretManager {
     }
 
     fn scrub_and_remove_temp(path: &Path) {
-        if let Ok(meta) = fs::symlink_metadata(path) {
-            if !meta.file_type().is_symlink() && meta.file_type().is_file() {
-                let mut opts = OpenOptions::new();
-                opts.write(true);
-                #[cfg(target_os = "linux")]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    opts.custom_flags(libc::O_NOFOLLOW);
-                }
-                if let Ok(mut f) = opts.open(path) {
-                    let mut zeros = vec![0u8; MAX_SCRUB_CHUNK_BYTES];
-                    let mut remaining = meta.len();
-                    while remaining > 0 {
-                        let chunk = remaining.min(MAX_SCRUB_CHUNK_BYTES as u64) as usize;
-                        if f.write_all(&zeros[..chunk]).is_err() {
-                            break;
-                        }
-                        remaining -= chunk as u64;
-                    }
-                    let _ = f.sync_all();
-                    zeros.zeroize();
-                }
-                let _ = fs::remove_file(path);
-            }
-        }
+        let _ = crate::fs_atomic::scrub_and_remove_file(path);
     }
 
     fn create_restricted_temp_file(path: &Path) -> Result<File, HelperError> {

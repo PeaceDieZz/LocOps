@@ -13,7 +13,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -2527,12 +2527,7 @@ pub fn compute_raw_payload_hash(source_format: &str, raw_content: &str) -> Strin
     format!("{:x}", hasher.finalize())
 }
 
-fn current_epoch_s() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use locops_core::current_epoch_s;
 
 #[cfg(test)]
 mod tests {

@@ -1,7 +1,6 @@
 //! Application service orchestrating safe firewall rule mutations, transitions, and rollback.
 
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::domain::app_error::AppError;
 use crate::domain::firewall::{
@@ -322,8 +321,5 @@ impl<M: FirewallManagerPort, D: FirewallDiscoveryPort> FirewallService<M, D> {
 }
 
 fn current_epoch_s() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    crate::current_epoch_s()
 }

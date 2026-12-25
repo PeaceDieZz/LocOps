@@ -2,12 +2,11 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 #[cfg(not(test))]
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
@@ -279,12 +278,7 @@ impl BackupGatewayApplier for CaddyGatewayProvider {
     }
 }
 
-fn current_epoch_s() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use locops_core::current_epoch_s;
 
 fn current_platform_name() -> &'static str {
     std::env::consts::OS
@@ -394,102 +388,11 @@ pub fn read_bounded_backup_file(path: &Path) -> Result<Vec<u8>, AppError> {
 
 /// Atomically writes serialized backup JSON bytes to `target_path` with `0o600` permissions on Unix.
 pub fn write_atomic_backup_file(target_path: &Path, content: &[u8]) -> Result<(), AppError> {
-    if let Ok(meta) = fs::symlink_metadata(target_path) {
-        if meta.file_type().is_symlink() {
-            return Err(AppError::validation(
-                "Refusing to overwrite symbolic link when exporting backup",
-            ));
-        }
-    }
-
-    let parent = target_path
-        .parent()
-        .ok_or_else(|| AppError::io("Backup target path missing parent directory"))?;
-    fs::create_dir_all(parent).map_err(|e| {
-        AppError::io(format!(
-            "Failed creating backup parent directory '{}': {e}",
-            parent.display()
-        ))
-    })?;
-
-    let seq = generate_backup_session_id();
-    let tmp_path = parent.join(format!(".locops-backup-{seq}.tmp"));
-
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-
-    let mut tmp = opts.open(&tmp_path).map_err(|e| {
-        AppError::io(format!(
-            "Failed creating temporary backup file '{}': {e}",
-            tmp_path.display()
-        ))
-    })?;
-
-    if let Err(e) = tmp.write_all(content).and_then(|()| tmp.sync_all()) {
-        drop(tmp);
-        let _ = fs::remove_file(&tmp_path);
-        return Err(AppError::io(format!(
-            "Failed writing backup file '{}': {e}",
-            target_path.display()
-        )));
-    }
-    drop(tmp);
-
-    if let Err(e) = fs::rename(&tmp_path, target_path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(AppError::io(format!(
-            "Failed committing backup file '{}': {e}",
-            target_path.display()
-        )));
-    }
-
-    Ok(())
+    locops_platform::fs_atomic::write_atomic_bytes(target_path, content, Some(0o600))
 }
 
 fn write_atomic_certificate_pem(cert_path: &Path, pem_content: &str) -> Result<(), AppError> {
-    if let Ok(meta) = fs::symlink_metadata(cert_path) {
-        if meta.file_type().is_symlink() {
-            return Err(AppError::validation(
-                "Refusing to overwrite symlink in certificates directory",
-            ));
-        }
-    }
-    let parent = cert_path
-        .parent()
-        .ok_or_else(|| AppError::io("Certificate path missing parent directory"))?;
-    fs::create_dir_all(parent).map_err(|e| {
-        AppError::io(format!(
-            "Failed creating certificates directory '{}': {e}",
-            parent.display()
-        ))
-    })?;
-
-    let tmp_path = parent.join(format!(".cert-{}.tmp", generate_backup_session_id()));
-    let mut tmp = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)
-        .map_err(|e| AppError::io(format!("Failed writing temp cert file: {e}")))?;
-    if let Err(e) = tmp
-        .write_all(pem_content.as_bytes())
-        .and_then(|()| tmp.sync_all())
-    {
-        drop(tmp);
-        let _ = fs::remove_file(&tmp_path);
-        return Err(AppError::io(format!("Failed writing cert PEM: {e}")));
-    }
-    drop(tmp);
-
-    if let Err(e) = fs::rename(&tmp_path, cert_path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(AppError::io(format!("Failed committing cert PEM: {e}")));
-    }
-    Ok(())
+    locops_platform::fs_atomic::write_atomic_bytes(cert_path, pem_content.as_bytes(), None)
 }
 
 fn read_confined_certificate_pem(cert: &CertificateMetadata, certs_dir: &Path) -> Option<String> {

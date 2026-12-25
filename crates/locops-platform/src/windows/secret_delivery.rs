@@ -1,13 +1,12 @@
 //! Windows privileged service secret delivery manager executing atomic delivery and Win32 SDDL ACL enforcement.
 
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use locops_core::domain::helper::{DeliveredSecretSnapshot, HelperError, HelperErrorCode};
 use sha2::{Digest, Sha256};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use super::helper_adapter::is_current_process_elevated;
 use super::security::{
@@ -17,7 +16,6 @@ use super::security::{
 use crate::helper::validator::ALLOWED_SERVICES;
 
 const ENV_MAP_FILENAME: &str = ".env-map.json";
-const MAX_SCRUB_CHUNK_BYTES: usize = 65_536;
 
 /// Native Windows manager delivering credentials to isolated service directories with strict Win32 DACLs.
 #[derive(Debug, Clone)]
@@ -258,41 +256,14 @@ impl WindowsServiceSecretManager {
     }
 
     fn scrub_and_remove_file(path: &Path) -> Result<(), HelperError> {
-        ensure_no_reparse_points(path)
-            .map_err(|msg| HelperError::new(HelperErrorCode::InvalidArguments, msg))?;
-
-        let meta = fs::symlink_metadata(path).map_err(|e| {
-            HelperError::new(
-                HelperErrorCode::ExecutionFailed,
-                format!("Failed inspecting secret file '{}': {e}", path.display()),
-            )
-        })?;
-        if !meta.file_type().is_file() {
-            return Err(HelperError::new(
-                HelperErrorCode::InvalidArguments,
-                format!("Secret path '{}' is not a regular file", path.display()),
-            ));
-        }
-
-        if let Ok(mut file) = OpenOptions::new().write(true).open(path) {
-            let mut zeros = vec![0u8; MAX_SCRUB_CHUNK_BYTES];
-            let mut remaining = meta.len();
-            while remaining > 0 {
-                let chunk = remaining.min(MAX_SCRUB_CHUNK_BYTES as u64) as usize;
-                if file.write_all(&zeros[..chunk]).is_err() {
-                    break;
+        crate::fs_atomic::scrub_and_remove_file(path).map_err(|e| {
+            let code = match e.category {
+                locops_core::domain::app_error::ErrorCategory::Validation => {
+                    HelperErrorCode::InvalidArguments
                 }
-                remaining -= chunk as u64;
-            }
-            let _ = file.sync_all();
-            zeros.zeroize();
-        }
-
-        fs::remove_file(path).map_err(|e| {
-            HelperError::new(
-                HelperErrorCode::ExecutionFailed,
-                format!("Failed to delete secret file '{}': {e}", path.display()),
-            )
+                _ => HelperErrorCode::ExecutionFailed,
+            };
+            HelperError::new(code, e.message)
         })
     }
 

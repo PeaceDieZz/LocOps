@@ -5,6 +5,7 @@ pub mod backend_probe;
 pub mod ca_trust;
 pub mod dns;
 pub mod firewall_parsers;
+pub mod fs_atomic;
 pub mod helper;
 pub mod network_probe;
 pub mod port_inspector;

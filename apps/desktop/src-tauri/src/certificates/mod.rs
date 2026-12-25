@@ -2,13 +2,12 @@
 
 use std::collections::HashSet;
 use std::fmt;
-use std::io::{Read, Seek, Write};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 #[cfg(not(target_os = "windows"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(not(test))]
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
@@ -55,10 +54,7 @@ impl Drop for ImportCertificatePayload {
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn current_epoch_s() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or_default()
+    locops_core::current_epoch_s_i64()
 }
 
 /// Recursively scans a directory for `.crt` or `.pem` certificate files.
@@ -250,27 +246,7 @@ pub fn handle_get_certificate(
 
 /// Bounded chunked zero-overwrite and removal of a sensitive file on disk (rejecting symlinks).
 fn scrub_and_remove_file(path: &Path) {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return;
-    };
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return;
-    }
-
-    if let Ok(mut file) = std::fs::OpenOptions::new().write(true).open(path) {
-        let zeros = [0u8; 4096];
-        let mut remaining = meta.len();
-        let _ = file.rewind();
-        while remaining > 0 {
-            let chunk_len = remaining.min(zeros.len() as u64) as usize;
-            if file.write_all(&zeros[..chunk_len]).is_err() {
-                break;
-            }
-            remaining -= chunk_len as u64;
-        }
-        let _ = file.sync_all();
-    }
-    let _ = std::fs::remove_file(path);
+    let _ = locops_platform::fs_atomic::scrub_and_remove_file(path);
 }
 
 /// Scrubs and removes all materialized `.key` files inside `paths.runtime_tls_dir()`.

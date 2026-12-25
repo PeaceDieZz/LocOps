@@ -2,8 +2,8 @@
 //! with safe step-by-step up-migrations (`v0 -> v1 -> v2`), pre-migration backups,
 //! bounded reads, symlink rejection, and downgrade protection (`ADR-0011`).
 
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -258,61 +258,7 @@ pub(crate) fn validate_settings(settings: &AppSettings) -> Result<(), AppError> 
 }
 
 fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            return Err(AppError::validation(format!(
-                "Refusing to overwrite symlink at '{}'",
-                path.display()
-            )));
-        }
-    }
-
-    let parent = path
-        .parent()
-        .ok_or_else(|| AppError::io("Target file path missing parent directory"))?;
-    fs::create_dir_all(parent).map_err(|e| {
-        AppError::io(format!(
-            "Failed to create directory '{}': {e}",
-            parent.display()
-        ))
-    })?;
-
-    let seq = SETTINGS_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = parent.join(format!(".settings.{}.{seq}.tmp", std::process::id()));
-
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-
-    let mut file = opts.open(&tmp_path).map_err(|e| {
-        AppError::io(format!(
-            "Failed creating temporary settings file '{}': {e}",
-            tmp_path.display()
-        ))
-    })?;
-
-    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = fs::remove_file(&tmp_path);
-        return Err(AppError::io(format!(
-            "Failed writing temporary settings file '{}': {e}",
-            tmp_path.display()
-        )));
-    }
-    drop(file);
-
-    fs::rename(&tmp_path, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp_path);
-        AppError::io(format!(
-            "Failed atomically committing settings file '{}': {e}",
-            path.display()
-        ))
-    })?;
-    Ok(())
+    locops_platform::fs_atomic::write_atomic_bytes(path, bytes, Some(0o600))
 }
 
 fn write_atomic_json(path: &Path, settings: &AppSettings) -> Result<(), AppError> {

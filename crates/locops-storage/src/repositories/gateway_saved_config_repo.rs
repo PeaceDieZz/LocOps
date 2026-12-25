@@ -3,7 +3,6 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 use locops_core::domain::config_history::{
@@ -72,10 +71,7 @@ impl SqliteGatewaySavedConfigRepository {
     }
 
     fn current_epoch_s() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
+        locops_core::current_epoch_s()
     }
 
     fn normalize_and_validate_inputs(

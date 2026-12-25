@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::path::Path;
 #[cfg(not(test))]
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -235,12 +234,7 @@ fn cleanup_orphaned_domain_entry(
     Ok(())
 }
 
-fn current_epoch_s() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use locops_core::current_epoch_s;
 
 /// Lists all routes, optionally filtered by project ID.
 pub fn handle_list_routes(
