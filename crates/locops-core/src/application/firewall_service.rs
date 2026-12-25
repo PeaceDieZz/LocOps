@@ -323,3 +323,34 @@ impl<M: FirewallManagerPort, D: FirewallDiscoveryPort> FirewallService<M, D> {
 fn current_epoch_s() -> u64 {
     crate::current_epoch_s()
 }
+
+/// Returns `true` when `rule_id` strictly belongs to one of `route_ids` (`route-{id}` or `route-{id}-*`).
+#[must_use]
+pub fn is_rule_strictly_bound_to_routes(rule_id: &str, route_ids: &[String]) -> bool {
+    route_ids.iter().any(|rid| {
+        let trimmed = rid.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let exact = format!("route-{trimmed}");
+        let prefix = format!("route-{trimmed}-");
+        rule_id == exact || rule_id.starts_with(&prefix)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_rule_strictly_bound_to_routes;
+
+    #[test]
+    fn route_bound_rule_matcher_is_exact_and_ignores_blank_route_ids() {
+        let route_ids = vec!["".to_string(), "  ".to_string(), "r1".to_string()];
+        assert!(is_rule_strictly_bound_to_routes("route-r1", &route_ids));
+        assert!(is_rule_strictly_bound_to_routes("route-r1-tcp", &route_ids));
+        assert!(!is_rule_strictly_bound_to_routes("route-r10", &route_ids));
+        assert!(!is_rule_strictly_bound_to_routes(
+            "gateway-port-443",
+            &route_ids
+        ));
+    }
+}
