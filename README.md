@@ -4,194 +4,194 @@
 
 # LocOps
 
-**Удобный менеджер локальных доменов, HTTPS, прокси-маршрутов Caddy и портов для Windows**
+**Desktop manager for local & public domains, Caddy HTTPS routing, and Windows Firewall ports**
 
-**Русский** · [English](README.en.md) · [Сайт проекта](https://locops.webdevs.fun)
+**English** · [Русский](README.ru.md) · [Website](https://locops.webdevs.fun/en/)
 
-[![Сайт](https://img.shields.io/badge/Сайт-locops.webdevs.fun-D6296F?style=flat-square)](https://locops.webdevs.fun)
+[![Website](https://img.shields.io/badge/Website-locops.webdevs.fun-D6296F?style=flat-square)](https://locops.webdevs.fun/en/)
 ![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4?style=flat-square&logo=windows)
-![Gateway](https://img.shields.io/badge/Шлюз-Caddy-16A34A?style=flat-square)
-![Interface](https://img.shields.io/badge/Язык-RU%20%2F%20EN-475569?style=flat-square)
-![License](https://img.shields.io/badge/Лицензия-Elastic--2.0-F59E0B?style=flat-square)
+![Gateway](https://img.shields.io/badge/Gateway-Caddy-16A34A?style=flat-square)
+![Interface](https://img.shields.io/badge/UI-RU%20%2F%20EN-475569?style=flat-square)
+![License](https://img.shields.io/badge/License-Elastic--2.0-F59E0B?style=flat-square)
 
-[Возможности](#-возможности) · [Интерфейс](#-интерфейс-приложения) · [Установка и старт](#-установка-и-быстрый-старт) · [Доступ из интернета (роутер и DDNS)](#-выход-в-интернет-роутер-внешний-ip-и-ddns) · [Горячие клавиши](#-горячие-клавиши) · [Лицензия](#-лицензия)
+[Features](#-features) · [Interface](#-interface-gallery) · [Installation & Quick Start](#-installation--quick-start) · [Internet Access (Router & DDNS)](#-exposing-services-online-router-external-ip-and-ddns) · [Shortcuts](#-keyboard-shortcuts) · [License](#-license)
 
 </div>
 
 <p align="center">
-  <img src="docs/assets/screenshots/gateway-overview.jpg" alt="LocOps — главный экран управления шлюзом Caddy" width="880" />
+  <img src="docs/assets/screenshots/gateway-overview.jpg" alt="LocOps — Caddy Gateway overview" width="880" />
 </p>
 
 ---
 
-**LocOps** помогает без ручной правки конфигов, командной строки и возни с сертификатами поднять удобный доступ к вашим локальным проектам и сайтам: например, открывать их по красивым адресам вроде `https://app.localhost` или по настоящему домену из интернета — с показом локальной разработки заказчику, проверкой доступности сервисов и защитой портов через брандмауэр Windows.
+**LocOps** lets you run local domains, HTTPS, and reverse-proxy routes without hand-editing server configs, wrestling with terminals, or fighting browser certificate warnings. Open local services via clean URLs like `https://app.localhost`, share your local work with clients over a real domain, check upstream health before applying changes, and manage Windows Firewall ports from one calm control room.
 
 ---
 
-## ✨ Возможности
+## ✨ Features
 
-| Раздел | Что умеет для пользователя |
+| Area | What it does for you |
 |---|---|
-| **Проекты и маршруты** | Объединяйте сервисы по проектам, направляйте домены на локальные порты (`127.0.0.1:3000` и др.), включайте WebSocket, добавляйте свои HTTP-заголовки и проверяйте доступность сервиса до применения. |
-| **Шлюз Caddy без консоли** | Встроенный Caddy и установка службы Windows в 1 клик. Управление запуском/перезапуском, импорт готовых конфигов (`Caddyfile` и `JSON`), подсветка синтаксиса, история версий со сравнением (Diff) и откатом в 1 клик. |
-| **HTTPS и сертификаты** | Автоматический локальный HTTPS без предупреждений браузера (установка и отзыв локального корневого сертификата в 1 клик), публичные сертификаты Let's Encrypt для реальных доменов и импорт своих сертификатов. |
-| **Порты и брандмауэр Windows** | Удобное управление входящими портами `80`/`443` и кастомными портами: переключение «Разрешить / Блокировать», выбор профилей сети Windows и ограничение доступа по белым спискам IP/подсетей. |
-| **Docker (только просмотр)** | Автоматически находит запущенные контейнеры с открытыми портами, проверяет доступность порта и позволяет создать готовый маршрут в 1 клик. При недоступности порта подскажет готовые строки для `docker run` и `docker-compose.yml`. |
-| **Диагностика сети** | Пошаговая проверка всей цепочки подключения (DNS → Шлюз → Брандмауэр → TCP → TLS → HTTP → Бэкенд) с понятным объяснением причины сбоя и экспортом отчёта, очищенного от паролей и токенов. |
-| **Резервные копии и темы** | Полный экспорт и импорт проектов, маршрутов и настроек с предпросмотром изменений и опциональным шифрованием секретов паролем. **21 встроенная тема** (по умолчанию `LocOps Dark`), свои JSON-темы, интерфейс `RU / EN`, внешние языковые пакеты и работа в трее. |
+| **Projects & Routes** | Group services by project, map domains to local ports (`127.0.0.1:3000`, etc.), toggle WebSocket support, add custom request/response headers, and probe backend reachability before applying changes. |
+| **Zero-CLI Caddy Gateway** | Bundled Caddy with 1-click Windows service setup. Start/stop/restart the gateway, import existing `Caddyfile` or `JSON` configs, edit with syntax highlighting, inspect visual version diffs, and roll back in 1 click. |
+| **HTTPS & Certificates** | Automatic local HTTPS with 1-click Local CA trust installation/revocation, Let's Encrypt ACME certificates for public domains, and custom PEM certificate import. |
+| **Ports & Windows Firewall** | Toggle inbound ports `80`/`443` and custom ports between Allow and Block, select Windows network profiles, and restrict access using IP / CIDR allowlists. |
+| **Docker Discovery (Read-Only)** | Discovers running containers with published ports, tests live port reachability, creates a ready-to-use route in 1 click, and shows copyable `docker run` / `docker-compose.yml` port snippets if a container port is unpublished. |
+| **Network Diagnostics** | Step-by-step check across the full path (`DNS → Gateway → Firewall → TCP → TLS → HTTP → Backend`) with clear root-cause hints and redacted report export (all tokens/passwords scrubbed). |
+| **Backups, Themes & Localization** | Export/import projects, routes, and settings with pre-apply diff preview and optional passphrase-encrypted secrets. **21 built-in themes** (`LocOps Dark` by default), custom JSON themes, `EN / RU` UI + external locale packs, and system tray support. |
 
 ---
 
-## 🖼️ Интерфейс приложения
+## 🖼️ Interface Gallery
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/assets/screenshots/routes-view.jpg" alt="Маршруты и проверка доменов" />
+      <img src="docs/assets/screenshots/routes-view.jpg" alt="Routes and DNS status view" />
       <br />
-      <sub><b>Проекты и маршруты</b> — домены, режимы HTTPS и статус DNS</sub>
+      <sub><b>Projects & Routes</b> — domains, HTTPS modes, and DNS health</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/assets/screenshots/ports-view.jpg" alt="Порты и брандмауэр Windows" />
+      <img src="docs/assets/screenshots/ports-view.jpg" alt="Ports and Windows Firewall view" />
       <br />
-      <sub><b>Порты и брандмауэр</b> — правила Windows, профили сети и списки IP</sub>
+      <sub><b>Ports & Firewall</b> — Windows Firewall rules, network profiles, and IP lists</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/assets/screenshots/docker-view.jpg" alt="Обнаружение Docker-контейнеров" />
+      <img src="docs/assets/screenshots/docker-view.jpg" alt="Docker read-only container discovery" />
       <br />
-      <sub><b>Docker</b> — просмотр опубликованных портов и создание маршрута в 1 клик</sub>
+      <sub><b>Docker</b> — live published port probes and 1-click route creation</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/assets/screenshots/settings-themes.jpg" alt="Галерея тем оформления" />
+      <img src="docs/assets/screenshots/settings-themes.jpg" alt="Theme gallery in Settings" />
       <br />
-      <sub><b>Внешний вид</b> — 21 встроенная тема и поддержка пользовательских JSON-тем</sub>
+      <sub><b>Appearance</b> — 21 built-in themes and custom JSON theme packs</sub>
     </td>
   </tr>
 </table>
 
 ---
 
-## 🚀 Установка и быстрый старт
+## 🚀 Installation & Quick Start
 
-### Требования
+### Requirements
 
-- **ОС:** Windows 10 (22H2+) или Windows 11 (x64)
-- **Среда выполнения:** Microsoft Edge WebView2 (уже есть в Windows 10/11; если отсутствует — установщик предложит скачать и поставить автоматически)
+- **OS:** Windows 10 (22H2+) or Windows 11 (x64)
+- **Runtime:** Microsoft Edge WebView2 (preinstalled on modern Windows 10/11; if missing, the setup wizard offers to download and install it automatically)
 
-### Варианты установки
+### Choose Your Package
 
-1. **Полноценная установка (рекомендуется):** скачайте `LocOps-<версия>-windows-x64-setup.exe` из раздела [Releases](https://github.com/PeaceDieZz/LocOps/releases/latest) и выберите режим:
-   - **Для всех пользователей** — устанавливает приложение, встроенный Caddy и системную службу Windows `locops-caddy` (шлюз продолжает работать в фоне даже без открытого окна LocOps).
-   - **Только для текущего пользователя** — установка без фоновой службы Windows (подходит для локального запуска без прав администратора).
-2. **Портативная версия:** распакуйте `LocOps-<версия>-windows-x64-portable.zip` в любую постоянную папку и запустите `locops-desktop.exe`. Ваши проекты и настройки при этом всё равно сохраняются безопасно в стандартных папках пользователя Windows.
+1. **Full Installer (Recommended):** download `LocOps-<version>-windows-x64-setup.exe` from [Releases](https://github.com/PeaceDieZz/LocOps/releases/latest) and choose an installation scope:
+   - **All Users** — installs LocOps, bundled Caddy, and the `locops-caddy` Windows service so your routes keep running in the background even when the desktop window is closed.
+   - **Current User** — user-scoped install without registering the background Windows service.
+2. **Portable Edition:** extract `LocOps-<version>-windows-x64-portable.zip` to any permanent folder and run `locops-desktop.exe`. Your projects and settings are still safely persisted in your standard Windows user data directories.
 
 > [!NOTE]
-> **Удаление без сюрпризов:** в программе удаления можно отдельно выбрать, что именно удалять, а что оставить — **данные и настройки LocOps**, **файлы Caddy**, **службу Windows**, **созданные правила брандмауэра** и **локальный корневой сертификат**. По умолчанию пользовательские проекты и настройки сохраняются.
+> **Clean, explicit uninstall:** the uninstaller lets you independently choose whether to keep or remove **LocOps app data & settings**, **bundled Caddy files**, the **Windows service**, **LocOps firewall rules**, and the **local root CA certificate**. User data is preserved by default.
 
-### Первый маршрут за 4 шага
+### First Working Route in 4 Steps
 
-1. **Запустите шлюз:** откройте вкладку **«Шлюз»** и убедитесь, что Caddy и служба запущены (при необходимости нажмите **«Запустить»**). Для локального `https://*.localhost` нажмите **«Установить в доверенные»** в блоке сертификатов.
-2. **Создайте проект:** на вкладке **«Проекты»** добавьте проект (например, `Shop Platform`).
-3. **Добавьте маршрут:** перейдите в **«Маршруты» → «Добавить маршрут»**, укажите домен (например `shop.localhost`) и адрес вашего локального сервера (например `127.0.0.1:3000`).
-4. **Откройте в браузере:** перейдите на `https://shop.localhost` — весь трафик сразу пойдёт через Caddy.
+1. **Start the Gateway:** open the **Gateway** tab and make sure Caddy is running (click **Start** if needed). For trusted local `https://*.localhost`, click **Install to Trusted Root** in the Certificates card.
+2. **Create a Project:** open **Projects** and add a project (e.g., `Shop Platform`).
+3. **Add a Route:** go to **Routes → Add Route**, enter your domain (e.g. `shop.localhost`) and your local backend target (e.g. `127.0.0.1:3000`).
+4. **Open in Browser:** visit `https://shop.localhost` — Caddy routes traffic directly to your local server.
 
 ---
 
-## 🌐 Выход в интернет: роутер, внешний IP и DDNS
+## 🌐 Exposing Services Online: Router, External IP, and DDNS
 
-Чтобы ваши локальные проекты открывались **снаружи** (например, для показа клиенту, тестирования вебхуков или работы с реальным доменом `app.example.com`), одного запуска LocOps на компьютере недостаточно — внешний трафик должен дойти до вашего ПК через интернет и роутер.
+To make your routes reachable from the **internet** (for client demos, webhook testing, or real custom domains like `app.example.com`), running LocOps locally is only half the setup — incoming traffic must also reach your PC from outside your local network.
 
 ```mermaid
 flowchart LR
-    Internet["Браузер / Пользователь из интернета"] -->|"Домен → Внешний IP (или DDNS)"| Router["Домашний / офисный роутер"]
-    Router -->|"Проброс портов 80, 443 и кастомных портов → Локальный IP ПК"| Firewall["Брандмауэр Windows (вкладка «Порты» в LocOps)"]
-    Firewall --> Caddy["LocOps / Caddy (HTTPS и маршрутизация)"]
-    Caddy -->|"Только локально (127.0.0.1)"| App["Ваше приложение или Docker-контейнер"]
+    Internet["Browser / External User"] -->|"Domain → External IP (or DDNS)"| Router["Home / Office Router"]
+    Router -->|"Port Forwarding (80, 443 & custom ports) → Local PC IP"| Firewall["Windows Firewall (LocOps Ports Tab)"]
+    Firewall --> Caddy["LocOps / Caddy (HTTPS & Routing)"]
+    Caddy -->|"Loopback Only (127.0.0.1)"| App["Local App or Docker Container"]
 ```
 
 > [!IMPORTANT]
-> **Обязательные шаги для работы из интернета:**
-> 1. **Пробросьте порты в настройках роутера (Port Forwarding / Виртуальный сервер):**
->    - Для работы Caddy обязательно откройте и направьте на локальный IP-адрес вашего компьютера порты **80 (TCP)** и **443 (TCP)**.
->    - Если вы создали правила для **кастомных входных портов** во вкладке «Порты» и хотите принимать по ним внешний трафик — их тоже нужно пробросить в роутере на этот же компьютер.
->    - *Важно:* вкладка **«Порты»** в LocOps настраивает **брандмауэр Windows**, но физически не может менять настройки вашего роутера.
-> 2. **Привяжите домен к внешнему IP-адресу машины:**
->    - В панели управления DNS вашего домена создайте `A`-запись (или `AAAA` для IPv6), указывающую на **внешний (публичный) IP-адрес** вашей сети.
->    - При наличии «серого» IP (CGNAT) внешний доступ напрямую не сработает — уточните у провайдера подключение выделенного IP или используйте DDNS поверх доступного адреса.
-> 3. **Если внешний IP динамический — используйте DDNS:**
->    - Когда провайдер периодически меняет ваш внешний IP, подключите **DDNS (Dynamic DNS)** — через встроенный клиент роутера или сервисы вроде DuckDNS, No-IP, Cloudflare DDNS и др., чтобы DNS-запись домена автоматически обновлялась.
+> **Required steps for external access:**
+> 1. **Forward ports in your router (Port Forwarding / Virtual Server):**
+>    - For Caddy, forward **port 80 (TCP)** and **port 443 (TCP)** in your router settings to your Windows PC's local LAN IP address.
+>    - If you expose **custom inbound ports** in the LocOps **Ports** tab, forward those custom ports on your router as well.
+>    - *Important:* the **Ports** tab in LocOps configures **Windows Firewall**, not your router.
+> 2. **Point your domain to your external IP address:**
+>    - In your domain's DNS panel, create an `A` record (or `AAAA` for IPv6) pointing to the **public/external IP address** of your machine/network.
+>    - Note: if your ISP uses CGNAT ("carrier-grade / shared IP"), direct incoming connections will not reach your router unless your ISP provides a dedicated public IP.
+> 3. **Using a dynamic IP? Configure DDNS:**
+>    - If your ISP assigns a changing (dynamic) IP address, use **DDNS (Dynamic DNS)** — via your router's built-in DDNS client or services such as DuckDNS, No-IP, Cloudflare DDNS, etc. — so your domain DNS automatically stays up to date.
 
 > [!TIP]
-> - **Для локальной разработки (`*.localhost`)** настройка роутера, внешнего IP и DDNS **не нужна** — всё работает сразу на вашем компьютере.
-> - **Безопасность внутренних портов:** открывать в роутере или брандмауэре внутренние порты ваших приложений (например `3000`, `5173`, `8080`) **не нужно**. Снаружи должны быть открыты только порты шлюза Caddy (`80`/`443` и нужные вам кастомные входные порты).
+> - **Local development (`*.localhost`)** works offline and locally out of the box — no router port forwarding, public IP, or DDNS needed.
+> - **Keep backend ports private:** never forward internal app ports (`3000`, `5173`, `8080`) on your router or Windows Firewall. Only Caddy's public listener ports (`80`/`443` and any intentional custom inbound ports) should face the network.
 
 ---
 
-## ⌨️ Горячие клавиши
+## ⌨️ Keyboard Shortcuts
 
-| Сочетание | Раздел |
+| Shortcut | View |
 |---|---|
-| `Alt + 1` | Проекты |
-| `Alt + 2` | Маршруты |
-| `Alt + 3` | Шлюз (Caddy и сертификаты) |
-| `Alt + 4` | Порты и брандмауэр |
+| `Alt + 1` | Projects |
+| `Alt + 2` | Routes |
+| `Alt + 3` | Gateway (Caddy & Certificates) |
+| `Alt + 4` | Ports & Firewall |
 | `Alt + 5` | Docker |
-| `Alt + 6` | Настройки |
+| `Alt + 6` | Settings |
 
 ---
 
-## 📚 Документация и справочник
+## 📚 Documentation & Reference
 
-- [Руководство пользователя](docs/user/USER_GUIDE.md) ([English](docs/user/USER_GUIDE.en.md))
-- [Руководство по установке, обновлению и удалению](docs/user/INSTALLATION.md) ([English](docs/user/INSTALLATION.en.md))
-- [Известные ограничения](docs/user/KNOWN_LIMITATIONS.md) ([English](docs/user/KNOWN_LIMITATIONS.en.md))
-- [История изменений](CHANGELOG.md) ([English](CHANGELOG.en.md))
-- [Политика безопасности](SECURITY.md) ([English](SECURITY.en.md))
+- [User Guide](docs/user/USER_GUIDE.en.md) ([Русский](docs/user/USER_GUIDE.md))
+- [Installation, Upgrade & Uninstall Guide](docs/user/INSTALLATION.en.md) ([Русский](docs/user/INSTALLATION.md))
+- [Known Limitations](docs/user/KNOWN_LIMITATIONS.en.md) ([Русский](docs/user/KNOWN_LIMITATIONS.md))
+- [Changelog](CHANGELOG.en.md) ([Русский](CHANGELOG.md))
+- [Security Policy](SECURITY.en.md) ([Русский](SECURITY.md))
 
 <details>
-<summary><strong>Где LocOps хранит данные (сохраняются при обновлении)</strong></summary>
+<summary><strong>Where LocOps stores data (preserved across upgrades)</strong></summary>
 
-Приложение использует постоянный системный идентификатор `com.locops.desktop`:
+LocOps uses the locked application identifier `com.locops.desktop`:
 
-- **База данных, автоматические бэкапы и сертификаты:** `%LOCALAPPDATA%\com.locops.desktop\` (`locops.db`, `backups/`, `certs/`)
-- **Настройки, темы и внешние языковые пакеты:** `%APPDATA%\com.locops.desktop\` (`settings.json`, `themes/`, `locales/`)
-- **Логи (с автоматической маскировкой секретов):** `%LOCALAPPDATA%\com.locops.desktop\logs\`
-- **Секреты (пароли, токены, приватные ключи TLS):** в Windows Credential Manager (с резервным зашифрованным хранилищем) — никогда не сохраняются в открытом виде в БД или логах.
+- **Database, automatic backups & certificates:** `%LOCALAPPDATA%\com.locops.desktop\` (`locops.db`, `backups/`, `certs/`)
+- **Settings, user themes & external locale packs:** `%APPDATA%\com.locops.desktop\` (`settings.json`, `themes/`, `locales/`)
+- **Logs (automatically scrubbed of secrets):** `%LOCALAPPDATA%\com.locops.desktop\logs\`
+- **Secrets (credentials, headers, TLS private keys):** stored in Windows Credential Manager (with encrypted fallback vault) — never written in plaintext to SQLite or log files.
 
 </details>
 
 <details>
-<summary><strong>Сборка из исходников (для разработчиков на Windows)</strong></summary>
+<summary><strong>Building from source (Windows developers)</strong></summary>
 
-**Стек:** `Tauri 2` · `Rust` · `Svelte 5` · `TypeScript` · `Tailwind CSS` · `SQLite` · `Caddy v2`
+**Tech stack:** `Tauri 2` · `Rust` · `Svelte 5` · `TypeScript` · `Tailwind CSS` · `SQLite` · `Caddy v2`
 
-Требования: **Rust stable** (`1.99+`), **Node.js 22 LTS**, **pnpm 10+**, сборочные инструменты MinGW-w64 / MSVC.
+Prerequisites: **Rust stable** (`1.99+`), **Node.js 22 LTS**, **pnpm 10+**, MinGW-w64 or MSVC build tools.
 
 ```powershell
-# Установка зависимостей рабочего пространства
+# Install workspace dependencies
 pnpm install
 
-# Запуск в режиме разработки
+# Run desktop app in development mode
 pnpm --filter @locops/desktop tauri dev
 
-# Полная локальная проверка (форматирование, линтеры, тесты, Rust clippy/test)
+# Run full local verification gates (formatting, lint, typecheck, Rust/Vitest tests)
 powershell -ExecutionPolicy Bypass -File tools/scripts/check-all.ps1
 
-# Сборка установщика и портативного архива в dist-release/v<версия>/
+# Build custom installer & portable ZIP into dist-release/v<version>/
 powershell -ExecutionPolicy Bypass -File tools/scripts/package-windows.ps1
 ```
 
-Правила участия в разработке: [`CONTRIBUTING.md`](CONTRIBUTING.md) ([English](CONTRIBUTING.en.md)).
+Contributor guide: [`CONTRIBUTING.en.md`](CONTRIBUTING.en.md) ([Русский](CONTRIBUTING.md)).
 
 </details>
 
 ---
 
-## 📄 Лицензия
+## 📄 License
 
-Проект распространяется по лицензии **Elastic License 2.0 (ELv2)** — см. файл [`LICENSE`](LICENSE).
+Licensed under the **Elastic License 2.0 (ELv2)** — see [`LICENSE`](LICENSE).
 
-- Можно **бесплатно использовать** приложение в личных и **коммерческих** целях (включая работу над коммерческими проектами и демонстрацию локальных сервисов клиентам).
-- Запрещено продавать сам LocOps, перераспространять его на платной основе или обходить лицензионные ограничения.
+- Free for **personal and commercial use** (including internal team workflows and client project demos).
+- Paid redistribution, hosted/managed resale of LocOps itself, and circumventing license restrictions are prohibited.
