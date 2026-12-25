@@ -142,7 +142,13 @@ fn main() -> ExitCode {
             result_path,
         } => match engine::execute_elevated_worker(&plan_path, &result_path) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::from(1),
+            Err(err) => {
+                locops_installer_lib::append_installer_log(&format!(
+                    "elevated_worker:error msg='{}'",
+                    err.message
+                ));
+                ExitCode::from(1)
+            }
         },
         InstallerMode::FinalizeCleanup {
             install_dir,
@@ -152,17 +158,34 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         InstallerMode::HeadlessUpdate {
+            silent,
             relaunch,
             install_dir,
             extra_args,
             ..
-        } => match engine::execute_headless_update(&exe_path, install_dir, relaunch, &extra_args) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("LocOps silent update failed: {err}");
-                ExitCode::from(1)
+        } => {
+            locops_installer_lib::append_installer_log(&format!(
+                "headless_update:start exe='{}' silent={silent} relaunch={relaunch}",
+                exe_path.display()
+            ));
+            match engine::execute_headless_update(&exe_path, install_dir, relaunch, &extra_args) {
+                Ok(()) => {
+                    locops_installer_lib::append_installer_log("headless_update:ok");
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    locops_installer_lib::append_installer_log(&format!(
+                        "headless_update:error msg='{}'",
+                        err.message
+                    ));
+                    if !silent && !engine::is_cancelled(&err) {
+                        show_native_error("LocOps Update", &err.message);
+                    }
+                    eprintln!("LocOps silent update failed: {err}");
+                    ExitCode::from(1)
+                }
             }
-        },
+        }
         InstallerMode::InteractiveUninstall { .. } | InstallerMode::InteractiveInstall => {
             run_interactive_from_package(&exe_path, forwarded_args)
         }

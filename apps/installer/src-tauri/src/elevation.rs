@@ -624,7 +624,7 @@ pub fn create_restricted_temp_dir(prefix: &str) -> InstallerResult<RestrictedTem
 }
 
 #[cfg(windows)]
-fn validate_elevation_target(target_exe: &Path) -> InstallerResult<()> {
+pub(crate) fn validate_elevation_target(target_exe: &Path) -> InstallerResult<()> {
     if !target_exe.is_absolute() || !target_exe.is_file() {
         return Err(crate::error::InstallerError::validation(format!(
             "Elevated worker executable path must be an existing absolute file: '{}'",
@@ -638,15 +638,6 @@ fn validate_elevation_target(target_exe: &Path) -> InstallerResult<()> {
         .and_then(|n| n.to_str())
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
-    let allowed_name = file_name == "uninstall.exe"
-        || file_name == "locops-setup.exe"
-        || file_name == "locops-installer.exe"
-        || (file_name.starts_with("locops-") && file_name.ends_with("-setup.exe"));
-    if !allowed_name {
-        return Err(crate::error::InstallerError::validation(
-            "Refusing to elevate unrecognized installer executable name",
-        ));
-    }
 
     let norm = target_exe
         .to_string_lossy()
@@ -663,6 +654,21 @@ fn validate_elevation_target(target_exe: &Path) -> InstallerResult<()> {
         return Err(crate::error::InstallerError::validation(
             "Refusing to elevate temporary installer GUI executable",
         ));
+    }
+
+    let allowed_name = file_name == "uninstall.exe"
+        || file_name == "locops-setup.exe"
+        || file_name == "locops-installer.exe"
+        || (file_name.starts_with("locops-")
+            && (file_name.ends_with("-setup.exe") || file_name.ends_with("-installer.exe")));
+    if !allowed_name {
+        let verified_payload = file_name.ends_with(".exe")
+            && crate::payload::verify_and_read_manifest(target_exe).is_ok();
+        if !verified_payload {
+            return Err(crate::error::InstallerError::validation(format!(
+                "Refusing to elevate unrecognized installer executable name '{file_name}'"
+            )));
+        }
     }
 
     Ok(())
@@ -832,5 +838,37 @@ mod tests {
         // Pre-existing result.json must be rejected to prevent output spoofing/overwrite.
         write_new_no_reparse_file(&result, b"{}").unwrap();
         assert!(verify_elevated_worker_paths(&plan, &result).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn validate_elevation_target_accepts_updater_installer_and_rejects_unrecognized_exes() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let updater_exe = dir.path().join("LocOps-0.8.6-installer.exe");
+        std::fs::write(&updater_exe, b"MZ").unwrap();
+        validate_elevation_target(&updater_exe)
+            .expect("tauri-plugin-updater filename LocOps-<ver>-installer.exe must be accepted");
+
+        let setup_exe = dir.path().join("LocOps-0.8.6-windows-x64-setup.exe");
+        std::fs::write(&setup_exe, b"MZ").unwrap();
+        validate_elevation_target(&setup_exe)
+            .expect("canonical LocOps-<ver>-windows-x64-setup.exe must be accepted");
+
+        let evil_exe = dir.path().join("evil.exe");
+        std::fs::write(&evil_exe, b"MZ").unwrap();
+        assert!(validate_elevation_target(&evil_exe).is_err());
+
+        let transient_ui_dir = dir.path().join("locops-setup-ui-123");
+        std::fs::create_dir_all(&transient_ui_dir).unwrap();
+        let transient_exe = transient_ui_dir.join("locops-installer.exe");
+        std::fs::write(&transient_exe, b"MZ").unwrap();
+        assert!(validate_elevation_target(&transient_exe).is_err());
+
+        let temp_ui = std::env::temp_dir().join("locops-installer.exe");
+        std::fs::write(&temp_ui, b"MZ").unwrap();
+        let temp_res = validate_elevation_target(&temp_ui);
+        let _ = std::fs::remove_file(&temp_ui);
+        assert!(temp_res.is_err());
     }
 }

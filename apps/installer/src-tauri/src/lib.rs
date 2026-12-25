@@ -11,47 +11,64 @@ pub mod webview2;
 #[cfg(windows)]
 pub(crate) mod win_dyn;
 
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static APP_DATA_PURGED: AtomicBool = AtomicBool::new(false);
+
+fn installer_diag_log_path() -> Option<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA")?;
+    Some(
+        PathBuf::from(local)
+            .join(crate::system::APP_BUNDLE_ID)
+            .join("logs")
+            .join("installer.log"),
+    )
+}
+
+/// Resets the app-data purged guard when a new install begins.
+pub fn reset_app_data_purged_flag() {
+    APP_DATA_PURGED.store(false, Ordering::Relaxed);
+}
+
+/// Marks app-data as purged during uninstall so no log file is recreated afterward.
+pub fn mark_app_data_purged() {
+    APP_DATA_PURGED.store(true, Ordering::Relaxed);
+}
+
+/// Appends a single diagnostic line to `%LOCALAPPDATA%\com.locops.desktop\logs\installer.log`.
+pub fn append_installer_log(event: &str) {
+    if APP_DATA_PURGED.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(path) = installer_diag_log_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if meta.len() > 1024 * 1024 {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+        let pid = std::process::id();
+        let _ = writeln!(file, "[pid={pid}] {event}");
+    }
+}
+
 #[cfg(feature = "gui")]
 mod gui_runtime {
-    use std::fs::OpenOptions;
-    use std::io::Write;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
 
     use crate::cli::InstallerMode;
 
-    static APP_DATA_PURGED: AtomicBool = AtomicBool::new(false);
-
-    fn diag_log_path() -> Option<PathBuf> {
-        let local = std::env::var_os("LOCALAPPDATA")?;
-        Some(
-            PathBuf::from(local)
-                .join(crate::system::APP_BUNDLE_ID)
-                .join("logs")
-                .join("installer.log"),
-        )
-    }
-
     fn append_diag_log(event: &str) {
-        if APP_DATA_PURGED.load(Ordering::Relaxed) {
-            return;
-        }
-        let Some(path) = diag_log_path() else {
-            return;
-        };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(meta) = std::fs::metadata(&path) {
-            if meta.len() > 1024 * 1024 {
-                let _ = std::fs::remove_file(&path);
-            }
-        }
-        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
-            let pid = std::process::id();
-            let _ = writeln!(file, "[pid={pid}] {event}");
-        }
+        crate::append_installer_log(event);
     }
 
     pub struct InstallerAppState {
@@ -88,11 +105,10 @@ mod gui_runtime {
 
     mod commands {
         use std::path::PathBuf;
-        use std::sync::atomic::Ordering;
 
         use tauri::{AppHandle, Emitter, Manager, State};
 
-        use super::{append_diag_log, InstallerAppState, APP_DATA_PURGED};
+        use super::{append_diag_log, InstallerAppState};
         use crate::engine;
         use crate::system;
         use crate::validation::{
@@ -193,7 +209,7 @@ mod gui_runtime {
             let exe_path = state.exe_path.clone();
             let app_clone = app.clone();
             let plan_dir_for_state = plan.install_dir.clone();
-            APP_DATA_PURGED.store(false, Ordering::Relaxed);
+            crate::reset_app_data_purged_flag();
             append_diag_log(&format!(
                 "install:start scope={:?} dir='{}' caddy={} service={}",
                 plan.scope, plan.install_dir, plan.install_caddy, plan.install_caddy_service
@@ -334,7 +350,7 @@ mod gui_runtime {
                 match res {
                     Ok(()) => {
                         if purged_data {
-                            APP_DATA_PURGED.store(true, Ordering::Relaxed);
+                            crate::mark_app_data_purged();
                         } else {
                             append_diag_log("uninstall:ok");
                         }
