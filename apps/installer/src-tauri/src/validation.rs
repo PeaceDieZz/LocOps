@@ -188,20 +188,38 @@ pub fn validate_install_directory(raw: &str) -> InstallerResult<PathBuf> {
             ));
         }
 
-        // Exact forbidden roots
-        let forbidden_exact = [
-            "c:/program files",
-            "c:/program files (x86)",
-            "c:/programdata",
-            "c:/users",
-            "/usr",
-            "/etc",
-            "/var",
-            "/bin",
-            "/sbin",
-            "/lib",
+        let mut forbidden_exact = vec![
+            "c:/program files".to_string(),
+            "c:/program files (x86)".to_string(),
+            "c:/programdata".to_string(),
+            "c:/users".to_string(),
+            "/usr".to_string(),
+            "/etc".to_string(),
+            "/var".to_string(),
+            "/bin".to_string(),
+            "/sbin".to_string(),
+            "/lib".to_string(),
         ];
-        if forbidden_exact.contains(&trimmed_end) {
+        #[cfg(windows)]
+        {
+            for p in [
+                Some(crate::system::known_program_files_dir()),
+                crate::system::known_program_files_x86_dir(),
+                Some(crate::system::known_program_data_dir()),
+                Some(crate::system::known_user_profiles_dir()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let norm = normalize_slashes_lower(&p.to_string_lossy())
+                    .trim_end_matches('/')
+                    .to_string();
+                if !norm.is_empty() {
+                    forbidden_exact.push(norm);
+                }
+            }
+        }
+        if forbidden_exact.iter().any(|root| root == trimmed_end) {
             return Err(InstallerError::validation(
                 "Please select a dedicated LocOps subfolder instead of a system root directory",
             ));
@@ -214,6 +232,19 @@ pub fn validate_install_directory(raw: &str) -> InstallerResult<PathBuf> {
             "/tmp".to_string(),
             "/var/tmp".to_string(),
         ];
+        #[cfg(windows)]
+        {
+            let sys_root = crate::system::known_system_root_dir();
+            let pd_ms = crate::system::known_program_data_dir().join("Microsoft");
+            for p in [sys_root, pd_ms] {
+                let norm = normalize_slashes_lower(&p.to_string_lossy())
+                    .trim_end_matches('/')
+                    .to_string();
+                if !norm.is_empty() {
+                    forbidden_prefixes.push(norm);
+                }
+            }
+        }
         if let Some(tr) = std::env::temp_dir().to_str() {
             let tnorm = normalize_slashes_lower(tr)
                 .trim_end_matches('/')
@@ -301,11 +332,43 @@ pub fn validate_install_plan(plan: &InstallPlan) -> InstallerResult<PathBuf> {
         ));
     }
     if plan.scope == InstallScope::AllUsers || plan.install_caddy_service {
-        let norm = normalize_slashes_lower(&dir.to_string_lossy());
-        if norm.starts_with("c:/users/") || norm == "c:/users" {
-            return Err(InstallerError::validation(
-                "All Users installation cannot target a C:\\Users subdirectory",
-            ));
+        let mut user_roots = vec!["c:/users".to_string()];
+        #[cfg(windows)]
+        {
+            user_roots.push(
+                normalize_slashes_lower(
+                    &crate::system::known_user_profiles_dir().to_string_lossy(),
+                )
+                .trim_end_matches('/')
+                .to_string(),
+            );
+            for env_key in ["USERPROFILE", "LOCALAPPDATA", "APPDATA", "PUBLIC"] {
+                if let Some(val) = std::env::var_os(env_key).and_then(|v| v.into_string().ok()) {
+                    let norm = normalize_slashes_lower(&val)
+                        .trim_end_matches('/')
+                        .to_string();
+                    if !norm.is_empty() {
+                        user_roots.push(norm);
+                    }
+                }
+            }
+        }
+        let canon = resolve_deepest_existing_canonical(&dir);
+        for candidate in [
+            normalize_slashes_lower(&dir.to_string_lossy()),
+            normalize_slashes_lower(&canon.to_string_lossy()),
+        ] {
+            let trimmed = candidate
+                .strip_prefix("//?/")
+                .unwrap_or(&candidate)
+                .trim_end_matches('/');
+            for root in &user_roots {
+                if trimmed == root || trimmed.starts_with(&format!("{root}/")) {
+                    return Err(InstallerError::validation(
+                        "All Users installation cannot target a C:\\Users subdirectory",
+                    ));
+                }
+            }
         }
     }
     Ok(dir)

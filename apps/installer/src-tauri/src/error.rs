@@ -171,6 +171,16 @@ pub fn localize_error_message(lang: &str, raw: &str) -> String {
         return "Установку «Для всех пользователей» нельзя размещать в подпапке C:\\Users."
             .to_string();
     }
+    if trimmed.contains("permits non-administrator write/rename/delete access")
+        || trimmed.contains("lacks an explicit DACL")
+    {
+        return "Невозможно установить службу Windows locops-caddy в выбранный каталог: родительская папка разрешает изменение или удаление обычным пользователям. Выберите Program Files или другой каталог только для администраторов.".to_string();
+    }
+    if trimmed.contains("Uninstall directory does not match")
+        || trimmed.contains("No verified installation directory is pinned")
+    {
+        return "Не удалось подтвердить путь удаляемой копии приложения.".to_string();
+    }
     if trimmed.contains("UAC elevation was cancelled") {
         return "Запрос прав администратора (UAC) был отменён пользователем.".to_string();
     }

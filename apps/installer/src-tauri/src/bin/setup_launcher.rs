@@ -10,7 +10,7 @@
 
 use std::process::{Command, ExitCode};
 
-use locops_installer_lib::cli::{parse_cli_args, InstallerMode};
+use locops_installer_lib::cli::{extract_package_source_arg, parse_cli_args, InstallerMode};
 use locops_installer_lib::{engine, payload, system, webview2};
 
 #[cfg(windows)]
@@ -106,6 +106,17 @@ fn main() -> ExitCode {
     system::harden_dll_search_path();
 
     let args: Vec<String> = std::env::args().collect();
+    match extract_package_source_arg(&args) {
+        Ok(Some(_)) => {
+            eprintln!("--package-source is reserved for internal launcher invocation");
+            return ExitCode::from(2);
+        }
+        Ok(None) => {}
+        Err(err) => {
+            eprintln!("Invalid installer arguments: {err}");
+            return ExitCode::from(2);
+        }
+    }
     let exe_path = match std::env::current_exe() {
         Ok(p) => p,
         Err(e) => {

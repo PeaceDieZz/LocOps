@@ -59,6 +59,31 @@ mod gui_runtime {
         pub exe_path: PathBuf,
         pub busy: Mutex<bool>,
         pub installed_dir: Mutex<Option<PathBuf>>,
+        pub uninstall_dir: Mutex<Option<PathBuf>>,
+    }
+
+    fn resolve_authoritative_uninstall_dir(
+        mode: &InstallerMode,
+        exe_path: &std::path::Path,
+    ) -> Option<PathBuf> {
+        if let InstallerMode::InteractiveUninstall {
+            install_dir: Some(dir),
+            ..
+        } = mode
+        {
+            return Some(dir.clone());
+        }
+        let snap = crate::engine::build_context_snapshot(mode, exe_path).ok()?;
+        snap.uninstall_artifacts
+            .map(|a| PathBuf::from(a.install_dir))
+            .or_else(|| snap.existing_install.map(|e| PathBuf::from(e.install_dir)))
+    }
+
+    fn normalize_dir_for_pin(path: &std::path::Path) -> String {
+        path.to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
     }
 
     mod commands {
@@ -88,7 +113,23 @@ mod gui_runtime {
         pub fn installer_get_context(
             state: State<'_, InstallerAppState>,
         ) -> Result<InstallerContextSnapshot, String> {
-            engine::build_context_snapshot(&state.mode, &state.exe_path).map_err(|e| e.message)
+            let snap = engine::build_context_snapshot(&state.mode, &state.exe_path)
+                .map_err(|e| e.message)?;
+            let authoritative = snap
+                .uninstall_artifacts
+                .as_ref()
+                .map(|a| PathBuf::from(&a.install_dir))
+                .or_else(|| {
+                    snap.existing_install
+                        .as_ref()
+                        .map(|e| PathBuf::from(&e.install_dir))
+                });
+            if let Some(dir) = authoritative {
+                if let Ok(mut guard) = state.uninstall_dir.lock() {
+                    *guard = Some(dir);
+                }
+            }
+            Ok(snap)
         }
 
         #[tauri::command]
@@ -230,6 +271,34 @@ mod gui_runtime {
             plan: UninstallPlan,
         ) -> Result<(), String> {
             let lang = plan.language.clone();
+            let req_dir = crate::validation::validate_uninstall_directory(&plan.install_dir)
+                .map_err(|e| crate::error::localize_error_message(&lang, &e.message))?;
+            crate::validation::ensure_no_reparse_points(&req_dir)
+                .map_err(|e| crate::error::localize_error_message(&lang, &e.message))?;
+
+            let pinned = {
+                let mut guard = state
+                    .uninstall_dir
+                    .lock()
+                    .map_err(|_| "State lock poisoned".to_string())?;
+                if guard.is_none() {
+                    *guard =
+                        super::resolve_authoritative_uninstall_dir(&state.mode, &state.exe_path);
+                }
+                guard.clone().ok_or_else(|| {
+                    crate::error::localize_error_message(
+                        &lang,
+                        "No verified installation directory is pinned",
+                    )
+                })?
+            };
+            if super::normalize_dir_for_pin(&req_dir) != super::normalize_dir_for_pin(&pinned) {
+                return Err(crate::error::localize_error_message(
+                    &lang,
+                    "Uninstall directory does not match verified installation target",
+                ));
+            }
+
             {
                 let mut busy = state
                     .busy
@@ -434,12 +503,14 @@ mod gui_runtime {
                 std::env::temp_dir().join(format!("locops-installer-wv2-{}", uuid::Uuid::new_v4()))
             });
 
+        let initial_uninstall_dir = resolve_authoritative_uninstall_dir(&mode, &exe_path);
         let res = tauri::Builder::default()
             .manage(InstallerAppState {
                 mode,
                 exe_path,
                 busy: Mutex::new(false),
                 installed_dir: Mutex::new(None),
+                uninstall_dir: Mutex::new(initial_uninstall_dir),
             })
             .on_window_event(|win, event| {
                 use tauri::Manager;

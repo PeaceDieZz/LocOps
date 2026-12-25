@@ -55,6 +55,11 @@ pub fn extract_package_source_arg(args: &[String]) -> InstallerResult<Option<Pat
         let arg = args[i].as_str();
         let upper = arg.to_ascii_uppercase();
         if upper == "--PACKAGE-SOURCE" {
+            if package_source.is_some() {
+                return Err(InstallerError::validation(
+                    "Duplicate --package-source argument is not allowed",
+                ));
+            }
             i += 1;
             let val = args.get(i).ok_or_else(|| {
                 InstallerError::validation("Missing path argument after --package-source")
@@ -66,6 +71,11 @@ pub fn extract_package_source_arg(args: &[String]) -> InstallerResult<Option<Pat
             }
             package_source = Some(PathBuf::from(val));
         } else if let Some(val) = strip_prefix_case_insensitive(arg, "--PACKAGE-SOURCE=") {
+            if package_source.is_some() {
+                return Err(InstallerError::validation(
+                    "Duplicate --package-source argument is not allowed",
+                ));
+            }
             if val.trim().is_empty() {
                 return Err(InstallerError::validation(
                     "Empty path after --package-source=",
@@ -136,12 +146,22 @@ pub fn parse_cli_args(args: &[String], exe_name: Option<&str>) -> InstallerResul
             })?;
             opts.elevated_result = Some(PathBuf::from(val));
         } else if upper == "--PACKAGE-SOURCE" {
+            if opts.package_source.is_some() {
+                return Err(InstallerError::validation(
+                    "Duplicate --package-source argument is not allowed",
+                ));
+            }
             i += 1;
             let val = args.get(i).ok_or_else(|| {
                 InstallerError::validation("Missing path argument after --package-source")
             })?;
             opts.package_source = Some(PathBuf::from(val));
         } else if let Some(val) = strip_prefix_case_insensitive(arg, "--PACKAGE-SOURCE=") {
+            if opts.package_source.is_some() {
+                return Err(InstallerError::validation(
+                    "Duplicate --package-source argument is not allowed",
+                ));
+            }
             if val.is_empty() {
                 return Err(InstallerError::validation(
                     "Empty path after --package-source=",
@@ -434,6 +454,28 @@ mod tests {
 
         let missing = vec_s(&["locops-installer.exe", "--package-source"]);
         assert!(extract_package_source_arg(&missing).is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_package_source_args() {
+        let dup_separate = vec_s(&[
+            "locops-installer.exe",
+            "--package-source",
+            "C:\\one\\setup.exe",
+            "--package-source",
+            "C:\\two\\setup.exe",
+        ]);
+        assert!(extract_package_source_arg(&dup_separate).is_err());
+        assert!(parse_cli_args(&dup_separate, Some("locops-installer.exe")).is_err());
+
+        let dup_mixed = vec_s(&[
+            "locops-installer.exe",
+            "--package-source",
+            "C:\\one\\setup.exe",
+            "--package-source=C:\\two\\setup.exe",
+        ]);
+        assert!(extract_package_source_arg(&dup_mixed).is_err());
+        assert!(parse_cli_args(&dup_mixed, Some("locops-installer.exe")).is_err());
     }
 
     #[test]

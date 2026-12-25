@@ -233,6 +233,188 @@ where
     None
 }
 
+#[cfg(windows)]
+fn known_folder_path(folder_id: &windows_sys::core::GUID) -> Option<PathBuf> {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
+
+    let mut raw: *mut u16 = std::ptr::null_mut();
+    // SAFETY: `folder_id` is a valid `KNOWNFOLDERID`; Shell allocates `raw` and `CoTaskMemFree` frees it.
+    let hr = unsafe { SHGetKnownFolderPath(folder_id, 0, std::ptr::null_mut(), &mut raw) };
+    if hr != 0 || raw.is_null() {
+        return None;
+    }
+    let mut len = 0usize;
+    // SAFETY: `raw` is a NUL-terminated UTF-16 string allocated by `SHGetKnownFolderPath`.
+    while unsafe { *raw.add(len) } != 0 {
+        len += 1;
+    }
+    // SAFETY: Slice spans `len` UTF-16 units before the NUL terminator.
+    let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(raw, len) });
+    // SAFETY: Matches `SHGetKnownFolderPath`.
+    unsafe { CoTaskMemFree(raw.cast()) };
+    (!s.is_empty()).then(|| PathBuf::from(s))
+}
+
+#[must_use]
+pub fn known_program_files_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(p) = known_folder_path(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramFiles) {
+            return p;
+        }
+    }
+    PathBuf::from(r"C:\Program Files")
+}
+
+#[must_use]
+pub fn known_program_files_x86_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        known_folder_path(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramFilesX86)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+#[must_use]
+pub fn known_program_data_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(p) = known_folder_path(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramData) {
+            return p;
+        }
+    }
+    PathBuf::from(r"C:\ProgramData")
+}
+
+#[must_use]
+pub fn known_user_profiles_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(p) = known_folder_path(&windows_sys::Win32::UI::Shell::FOLDERID_UserProfiles) {
+            return p;
+        }
+    }
+    PathBuf::from(r"C:\Users")
+}
+
+#[must_use]
+pub fn known_common_programs_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(p) = known_folder_path(&windows_sys::Win32::UI::Shell::FOLDERID_CommonPrograms)
+        {
+            return p;
+        }
+    }
+    known_program_data_dir()
+        .join("Microsoft")
+        .join("Windows")
+        .join("Start Menu")
+        .join("Programs")
+}
+
+#[must_use]
+pub fn known_public_desktop_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(p) = known_folder_path(&windows_sys::Win32::UI::Shell::FOLDERID_PublicDesktop) {
+            return p;
+        }
+    }
+    PathBuf::from(r"C:\Users\Public\Desktop")
+}
+
+#[must_use]
+pub fn known_system32_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+        let mut buf = vec![0u16; 512];
+        // SAFETY: `buf` holds up to 512 UTF-16 code units.
+        let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if len > 0 && len < buf.len() {
+            let s = String::from_utf16_lossy(&buf[..len]);
+            if !s.is_empty() {
+                return PathBuf::from(s);
+            }
+        }
+    }
+    PathBuf::from(r"C:\Windows\System32")
+}
+
+#[must_use]
+pub fn known_system_root_dir() -> PathBuf {
+    let sys32 = known_system32_dir();
+    sys32
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+}
+
+/// Recursively removes `dir` after verifying that neither `dir` nor any descendant entry
+/// is a symbolic link or NTFS reparse point / directory junction.
+pub fn remove_dir_all_no_reparse(dir: &Path) -> InstallerResult<()> {
+    crate::validation::ensure_no_reparse_points(dir)?;
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return Ok(());
+    };
+    if !meta.is_dir() {
+        return Err(crate::error::InstallerError::validation(format!(
+            "Refusing non-directory target for recursive removal: '{}'",
+            dir.display()
+        )));
+    }
+    let entries = std::fs::read_dir(dir).map_err(|e| {
+        crate::error::InstallerError::io(format!("Failed reading '{}': {e}", dir.display()))
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|e| {
+            crate::error::InstallerError::io(format!("Failed iterating '{}': {e}", dir.display()))
+        })?;
+        let path = entry.path();
+        let entry_meta = std::fs::symlink_metadata(&path).map_err(|e| {
+            crate::error::InstallerError::io(format!("Failed stating '{}': {e}", path.display()))
+        })?;
+        if entry_meta.file_type().is_symlink() || is_reparse_meta(&entry_meta) {
+            return Err(crate::error::InstallerError::validation(format!(
+                "Refusing symlink or junction reparse point at '{}'",
+                path.display()
+            )));
+        }
+        if entry_meta.is_dir() {
+            remove_dir_all_no_reparse(&path)?;
+        } else {
+            clear_readonly_attribute(&path);
+            std::fs::remove_file(&path).map_err(|e| {
+                crate::error::InstallerError::io(format!(
+                    "Failed deleting '{}': {e}",
+                    path.display()
+                ))
+            })?;
+        }
+    }
+    clear_readonly_attribute(dir);
+    std::fs::remove_dir(dir).map_err(|e| {
+        crate::error::InstallerError::io(format!("Failed removing '{}': {e}", dir.display()))
+    })
+}
+
+#[cfg(windows)]
+fn is_reparse_meta(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_meta(_meta: &std::fs::Metadata) -> bool {
+    false
+}
+
 #[must_use]
 pub fn default_current_user_install_dir() -> String {
     #[cfg(windows)]
@@ -251,11 +433,10 @@ pub fn default_current_user_install_dir() -> String {
 pub fn default_all_users_install_dir() -> String {
     #[cfg(windows)]
     {
-        let pf = std::env::var_os("ProgramFiles")
-            .or_else(|| std::env::var_os("ProgramW6432"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
-        pf.join(APP_PRODUCT_NAME).to_string_lossy().to_string()
+        known_program_files_dir()
+            .join(APP_PRODUCT_NAME)
+            .to_string_lossy()
+            .to_string()
     }
     #[cfg(not(windows))]
     {
@@ -324,7 +505,8 @@ mod win32 {
     };
     use windows_sys::Win32::Foundation::{LocalFree, HLOCAL};
     use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
+        SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
     };
     use windows_sys::Win32::Security::Cryptography::{
         CERT_CONTEXT, CERT_NAME_SIMPLE_DISPLAY_TYPE, CERT_STORE_OPEN_EXISTING_FLAG,
@@ -332,8 +514,11 @@ mod win32 {
         CERT_SYSTEM_STORE_LOCAL_MACHINE,
     };
     use windows_sys::Win32::Security::{
-        SetFileSecurityW, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-        PSECURITY_DESCRIPTOR,
+        AclSizeInformation, GetAce, GetAclInformation, GetFileSecurityW, GetSecurityDescriptorDacl,
+        IsWellKnownSid, WinAuthenticatedUserSid, WinBuiltinUsersSid, WinWorldSid,
+        ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE,
+        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        PSID,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT, VS_FIXEDFILEINFO,
@@ -418,6 +603,7 @@ mod win32 {
     }
 
     pub fn apply_admin_protected_program_dacl(dir: &Path) -> InstallerResult<()> {
+        crate::validation::ensure_no_reparse_points(dir)?;
         if !dir.exists() {
             std::fs::create_dir_all(dir).map_err(|e| {
                 crate::error::InstallerError::io(format!(
@@ -425,8 +611,15 @@ mod win32 {
                     dir.display()
                 ))
             })?;
+            crate::validation::ensure_no_reparse_points(dir)?;
         }
-        // Protected DACL: Built-in Administrators + SYSTEM Full Control; Users & Authenticated Users Read+Execute (`FRFX`).
+        apply_admin_protected_program_dacl_existing(dir)
+    }
+
+    pub fn apply_admin_protected_program_dacl_existing(path: &Path) -> InstallerResult<()> {
+        crate::validation::ensure_no_reparse_points(path)?;
+        // Protected DACL + Owner: Built-in Administrators owner (`S-1-5-32-544`),
+        // Built-in Administrators + SYSTEM Full Control; Users & Authenticated Users Read+Execute.
         let sddl_w = to_wide_null(PROTECTED_PROGRAM_DIR_SDDL);
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         let mut sd_size = 0u32;
@@ -446,20 +639,195 @@ mod win32 {
             )));
         }
 
-        let dir_w = to_wide_null(&dir.to_string_lossy());
-        let ok = unsafe {
-            SetFileSecurityW(
-                dir_w.as_ptr(),
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                sd,
+        let admin_sid_w = to_wide_null("S-1-5-32-544");
+        let mut admin_sid: PSID = std::ptr::null_mut();
+        if unsafe { ConvertStringSidToSidW(admin_sid_w.as_ptr(), &mut admin_sid) } == 0
+            || admin_sid.is_null()
+        {
+            let err_code = unsafe { GetLastError() };
+            unsafe { LocalFree(sd as HLOCAL) };
+            return Err(crate::error::InstallerError::system(format!(
+                "Failed resolving Administrators SID for ACL ownership (code {err_code})"
+            )));
+        }
+
+        let mut dacl_present = 0i32;
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut dacl_defaulted = 0i32;
+        let ok_dacl = unsafe {
+            GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl, &mut dacl_defaulted)
+        };
+        if ok_dacl == 0 || dacl_present == 0 || dacl.is_null() {
+            unsafe {
+                LocalFree(admin_sid as HLOCAL);
+                LocalFree(sd as HLOCAL);
+            }
+            return Err(crate::error::InstallerError::system(
+                "Protected program SDDL descriptor is missing DACL",
+            ));
+        }
+
+        let mut path_w = to_wide_null(&path.to_string_lossy());
+        let rc = unsafe {
+            SetNamedSecurityInfoW(
+                path_w.as_mut_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION
+                    | DACL_SECURITY_INFORMATION
+                    | PROTECTED_DACL_SECURITY_INFORMATION,
+                admin_sid,
+                std::ptr::null_mut(),
+                dacl,
+                std::ptr::null(),
             )
         };
-        unsafe { LocalFree(sd as HLOCAL) };
-        if ok == 0 {
+        unsafe {
+            LocalFree(admin_sid as HLOCAL);
+            LocalFree(sd as HLOCAL);
+        }
+        if rc != 0 {
             return Err(crate::error::InstallerError::system(format!(
-                "Failed applying administrator-protected ACL on '{}'",
-                dir.display()
+                "Failed applying administrator-protected ACL on '{}' (code {rc})",
+                path.display()
             )));
+        }
+        Ok(())
+    }
+
+    pub fn ensure_admin_only_ancestors_for_service(install_dir: &Path) -> InstallerResult<()> {
+        use std::ffi::c_void;
+
+        const FILE_WRITE_DATA: u32 = 0x0002;
+        const FILE_ADD_SUBDIRECTORY: u32 = 0x0004;
+        const FILE_DELETE_CHILD: u32 = 0x0040;
+        const DELETE_MASK: u32 = 0x0001_0000;
+        const WRITE_DAC_MASK: u32 = 0x0004_0000;
+        const WRITE_OWNER_MASK: u32 = 0x0008_0000;
+        const GENERIC_WRITE_MASK: u32 = 0x4000_0000;
+        const GENERIC_ALL_MASK: u32 = 0x1000_0000;
+
+        crate::validation::ensure_no_reparse_points(install_dir)?;
+
+        let mut ancestor = install_dir.parent();
+        while let Some(dir) = ancestor {
+            if dir.as_os_str().is_empty() {
+                break;
+            }
+            if !dir.exists() {
+                ancestor = dir.parent();
+                continue;
+            }
+
+            let is_drive_root = dir.parent().is_none();
+            let dir_w = to_wide_null(&dir.to_string_lossy());
+            let mut needed = 0u32;
+            unsafe {
+                GetFileSecurityW(
+                    dir_w.as_ptr(),
+                    DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut needed,
+                );
+            }
+            if needed == 0 {
+                return Err(crate::error::InstallerError::system(format!(
+                    "Failed inspecting ancestor permissions on '{}'",
+                    dir.display()
+                )));
+            }
+            let mut sd_buf = vec![0u8; needed as usize];
+            if unsafe {
+                GetFileSecurityW(
+                    dir_w.as_ptr(),
+                    DACL_SECURITY_INFORMATION,
+                    sd_buf.as_mut_ptr().cast(),
+                    needed,
+                    &mut needed,
+                )
+            } == 0
+            {
+                return Err(crate::error::InstallerError::system(format!(
+                    "Failed reading ancestor ACL on '{}'",
+                    dir.display()
+                )));
+            }
+
+            let sd = sd_buf.as_mut_ptr().cast::<c_void>() as PSECURITY_DESCRIPTOR;
+            let mut dacl_present = 0i32;
+            let mut dacl: *mut ACL = std::ptr::null_mut();
+            let mut dacl_defaulted = 0i32;
+            if unsafe {
+                GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl, &mut dacl_defaulted)
+            } == 0
+                || dacl_present == 0
+                || dacl.is_null()
+            {
+                return Err(crate::error::InstallerError::validation(format!(
+                    "Cannot install locops-caddy Windows service under '{}' because ancestor '{}' lacks an explicit DACL",
+                    install_dir.display(),
+                    dir.display()
+                )));
+            }
+
+            let mut acl_info = ACL_SIZE_INFORMATION {
+                AceCount: 0,
+                AclBytesInUse: 0,
+                AclBytesFree: 0,
+            };
+            if unsafe {
+                GetAclInformation(
+                    dacl,
+                    (&raw mut acl_info).cast(),
+                    std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                    AclSizeInformation,
+                )
+            } == 0
+            {
+                return Err(crate::error::InstallerError::system(format!(
+                    "Failed inspecting ancestor ACL entries on '{}'",
+                    dir.display()
+                )));
+            }
+
+            let mut forbidden_mask = FILE_DELETE_CHILD
+                | DELETE_MASK
+                | WRITE_DAC_MASK
+                | WRITE_OWNER_MASK
+                | GENERIC_WRITE_MASK
+                | GENERIC_ALL_MASK;
+            if !is_drive_root {
+                forbidden_mask |= FILE_WRITE_DATA | FILE_ADD_SUBDIRECTORY;
+            }
+
+            for idx in 0..acl_info.AceCount {
+                let mut ace_ptr: *mut c_void = std::ptr::null_mut();
+                if unsafe { GetAce(dacl, idx, &mut ace_ptr) } == 0 || ace_ptr.is_null() {
+                    continue;
+                }
+                let ace = unsafe { &*(ace_ptr.cast::<ACCESS_ALLOWED_ACE>()) };
+                // Only inspect effective Allow ACEs on the ancestor itself (skip INHERIT_ONLY_ACE).
+                if ace.Header.AceType != 0
+                    || (u32::from(ace.Header.AceFlags) & INHERIT_ONLY_ACE) != 0
+                {
+                    continue;
+                }
+                let sid_ptr = (&raw const ace.SidStart) as PSID;
+                let broad_non_admin = unsafe {
+                    IsWellKnownSid(sid_ptr, WinWorldSid) != 0
+                        || IsWellKnownSid(sid_ptr, WinAuthenticatedUserSid) != 0
+                        || IsWellKnownSid(sid_ptr, WinBuiltinUsersSid) != 0
+                };
+                if broad_non_admin && (ace.Mask & forbidden_mask) != 0 {
+                    return Err(crate::error::InstallerError::validation(format!(
+                        "Cannot install locops-caddy Windows service under '{}': parent folder '{}' permits non-administrator write/rename/delete access. Use Program Files or another administrator-restricted folder.",
+                        install_dir.display(),
+                        dir.display()
+                    )));
+                }
+            }
+
+            ancestor = dir.parent();
         }
         Ok(())
     }
@@ -630,10 +998,9 @@ mod win32 {
 
     #[must_use]
     fn all_users_install_state_path() -> PathBuf {
-        let base = std::env::var_os("ProgramData")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
-        base.join(APP_PRODUCT_NAME).join(INSTALL_STATE_FILENAME)
+        known_program_data_dir()
+            .join(APP_PRODUCT_NAME)
+            .join(INSTALL_STATE_FILENAME)
     }
 
     #[must_use]
@@ -665,15 +1032,8 @@ mod win32 {
                     apply_admin_protected_program_dacl(parent)?;
                 }
                 write_install_state_file(&path, &state)?;
-                if let Some(cu_path) = current_user_install_state_path() {
-                    if let Some(stale) = read_install_state_file(&cu_path) {
-                        let stale_dir = PathBuf::from(stale.install_dir.trim());
-                        if !is_valid_installed_dir_on_disk(&stale_dir)
-                            || normalize_path_cmp(&stale_dir) != normalize_path_cmp(install_dir)
-                        {
-                            let _ = std::fs::remove_file(&cu_path);
-                        }
-                    }
+                if !crate::elevation::is_process_elevated() {
+                    cleanup_stale_user_install_state(install_dir);
                 }
             }
             InstallScope::CurrentUser => {
@@ -685,16 +1045,39 @@ mod win32 {
         Ok(())
     }
 
-    pub fn remove_install_state(is_all_users: bool) {
+    fn cleanup_stale_user_install_state(install_dir: &Path) {
         if let Some(cu_path) = current_user_install_state_path() {
-            if cu_path.is_file() {
+            if let Some(stale) = read_install_state_file(&cu_path) {
+                let stale_dir = PathBuf::from(stale.install_dir.trim());
+                if !is_valid_installed_dir_on_disk(&stale_dir)
+                    || normalize_path_cmp(&stale_dir) != normalize_path_cmp(install_dir)
+                {
+                    let _ = std::fs::remove_file(&cu_path);
+                }
+            }
+        }
+    }
+
+    pub fn remove_user_install_state() {
+        if let Some(cu_path) = current_user_install_state_path() {
+            if std::fs::symlink_metadata(&cu_path).is_ok()
+                && crate::validation::ensure_no_reparse_points(&cu_path).is_ok()
+            {
                 clear_readonly_attribute(&cu_path);
                 let _ = std::fs::remove_file(&cu_path);
             }
         }
+    }
+
+    pub fn remove_install_state(is_all_users: bool, include_user_scope: bool) {
+        if include_user_scope {
+            remove_user_install_state();
+        }
         if is_all_users || crate::elevation::is_process_elevated() {
             let au_path = all_users_install_state_path();
-            if au_path.is_file() {
+            if std::fs::symlink_metadata(&au_path).is_ok()
+                && crate::validation::ensure_no_reparse_points(&au_path).is_ok()
+            {
                 clear_readonly_attribute(&au_path);
                 let _ = std::fs::remove_file(&au_path);
             }
@@ -996,6 +1379,7 @@ mod win32 {
         install_dir: &Path,
         start_after: bool,
     ) -> InstallerResult<()> {
+        ensure_admin_only_ancestors_for_service(install_dir)?;
         let caddy_exe = install_dir.join("caddy").join("caddy.exe");
         let bootstrap_json = install_dir.join("caddy").join("caddy.bootstrap.json");
         if !caddy_exe.is_file() {
@@ -1408,66 +1792,92 @@ mod win32 {
             )));
         }
 
-        // Remove stale per-user registry metadata when switching to AllUsers at another/removed path.
-        if scope == InstallScope::AllUsers {
-            let stale_cu_loc = reg_read_sz_with_flags(
-                HKEY_CURRENT_USER,
-                UNINST_SUBKEY,
-                "InstallLocation",
-                read_sam,
-            )
-            .or_else(|| reg_read_sz_with_flags(HKEY_CURRENT_USER, APP_REG_SUBKEY, "", read_sam));
-            if let Some(cu_dir) = stale_cu_loc {
-                let cu_path = PathBuf::from(&cu_dir);
-                if !is_valid_installed_dir_on_disk(&cu_path)
-                    || normalize_path_cmp(&cu_path) != normalize_path_cmp(&dir_clean_path)
-                {
-                    unsafe {
-                        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, uninst_w.as_ptr());
-                        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, app_w.as_ptr());
-                    }
-                }
-            }
+        // Remove stale per-user registry metadata when switching to AllUsers in non-elevated context
+        // (elevated workers defer per-user cleanup back to the caller process).
+        if scope == InstallScope::AllUsers && !crate::elevation::is_process_elevated() {
+            cleanup_stale_user_registry(install_dir);
         }
 
         Ok(())
     }
 
-    pub fn remove_install_registry(is_all_users: bool, _remove_app_key: bool) {
-        let root = if is_all_users {
-            HKEY_LOCAL_MACHINE
-        } else {
-            HKEY_CURRENT_USER
-        };
+    fn cleanup_stale_user_registry(install_dir: &Path) {
+        let read_sam = KEY_READ | KEY_WOW64_64KEY;
+        let stale_cu_loc = reg_read_sz_with_flags(
+            HKEY_CURRENT_USER,
+            UNINST_SUBKEY,
+            "InstallLocation",
+            read_sam,
+        )
+        .or_else(|| reg_read_sz_with_flags(HKEY_CURRENT_USER, APP_REG_SUBKEY, "", read_sam));
+        if let Some(cu_dir) = stale_cu_loc {
+            let cu_path = PathBuf::from(&cu_dir);
+            if !is_valid_installed_dir_on_disk(&cu_path)
+                || normalize_path_cmp(&cu_path) != normalize_path_cmp(install_dir)
+            {
+                remove_user_install_registry();
+            }
+        }
+    }
+
+    pub fn remove_user_install_registry() {
         let uninst_w = to_wide_null(UNINST_SUBKEY);
         let app_w = to_wide_null(APP_REG_SUBKEY);
         let uninst_parent_w = to_wide_null(r"Software\Microsoft\Windows\CurrentVersion\Uninstall");
         let app_parent_w = to_wide_null(r"Software\LocOps");
         let leaf_w = to_wide_null("LocOps");
-        // SAFETY: Deleting only LocOps's own Uninstall and installation metadata keys in both views.
-        // User data resides in `%APPDATA%`/`%LOCALAPPDATA%\com.locops.desktop`, not in registry.
+        // SAFETY: Deleting only LocOps's own HKCU uninstall/metadata keys.
         unsafe {
-            let _ = RegDeleteTreeW(root, uninst_w.as_ptr());
             let _ = RegDeleteTreeW(HKEY_CURRENT_USER, uninst_w.as_ptr());
-            let _ = RegDeleteTreeW(root, app_w.as_ptr());
             let _ = RegDeleteTreeW(HKEY_CURRENT_USER, app_w.as_ptr());
-
-            // Also clean any legacy 32-bit WOW64 entries if present from earlier NSIS builds.
             for (parent_w, leaf) in [(&uninst_parent_w, &leaf_w), (&app_parent_w, &leaf_w)] {
-                for hive in [root, HKEY_CURRENT_USER] {
-                    let mut h_parent: HKEY = std::ptr::null_mut();
-                    if RegOpenKeyExW(
-                        hive,
-                        parent_w.as_ptr(),
-                        0,
-                        KEY_WRITE | KEY_WOW64_32KEY,
-                        &mut h_parent,
-                    ) == 0
-                        && !h_parent.is_null()
-                    {
-                        let _ = RegDeleteTreeW(h_parent, leaf.as_ptr());
-                        RegCloseKey(h_parent);
-                    }
+                let mut h_parent: HKEY = std::ptr::null_mut();
+                if RegOpenKeyExW(
+                    HKEY_CURRENT_USER,
+                    parent_w.as_ptr(),
+                    0,
+                    KEY_WRITE | KEY_WOW64_32KEY,
+                    &mut h_parent,
+                ) == 0
+                    && !h_parent.is_null()
+                {
+                    let _ = RegDeleteTreeW(h_parent, leaf.as_ptr());
+                    RegCloseKey(h_parent);
+                }
+            }
+        }
+    }
+
+    pub fn remove_install_registry(is_all_users: bool, include_user_scope: bool) {
+        if include_user_scope {
+            remove_user_install_registry();
+        }
+        if !is_all_users {
+            return;
+        }
+        let uninst_w = to_wide_null(UNINST_SUBKEY);
+        let app_w = to_wide_null(APP_REG_SUBKEY);
+        let uninst_parent_w = to_wide_null(r"Software\Microsoft\Windows\CurrentVersion\Uninstall");
+        let app_parent_w = to_wide_null(r"Software\LocOps");
+        let leaf_w = to_wide_null("LocOps");
+        // SAFETY: Deleting only LocOps's own HKLM Uninstall and metadata keys.
+        unsafe {
+            let _ = RegDeleteTreeW(HKEY_LOCAL_MACHINE, uninst_w.as_ptr());
+            let _ = RegDeleteTreeW(HKEY_LOCAL_MACHINE, app_w.as_ptr());
+
+            for (parent_w, leaf) in [(&uninst_parent_w, &leaf_w), (&app_parent_w, &leaf_w)] {
+                let mut h_parent: HKEY = std::ptr::null_mut();
+                if RegOpenKeyExW(
+                    HKEY_LOCAL_MACHINE,
+                    parent_w.as_ptr(),
+                    0,
+                    KEY_WRITE | KEY_WOW64_32KEY,
+                    &mut h_parent,
+                ) == 0
+                    && !h_parent.is_null()
+                {
+                    let _ = RegDeleteTreeW(h_parent, leaf.as_ptr());
+                    RegCloseKey(h_parent);
                 }
             }
         }
@@ -1498,37 +1908,25 @@ mod win32 {
         install_dir: &Path,
         create_start_menu: bool,
         create_desktop: bool,
+        skip_user_profile_ops: bool,
     ) -> InstallerResult<()> {
         let target_exe = install_dir.join("locops-desktop.exe");
         let programs_dir = match scope {
-            InstallScope::AllUsers => std::env::var_os("ProgramData").map(PathBuf::from),
-            InstallScope::CurrentUser => std::env::var_os("APPDATA").map(PathBuf::from),
-        }
-        .map(|base| {
-            base.join("Microsoft")
-                .join("Windows")
-                .join("Start Menu")
-                .join("Programs")
-        });
-
-        // When installing AllUsers, clean stale per-user `LocOps.lnk` left by older portable runs,
-        // never touching `LocOps (Portable).lnk`.
-        if scope == InstallScope::AllUsers {
-            if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
-                let user_programs = appdata
+            InstallScope::AllUsers => Some(known_common_programs_dir()),
+            InstallScope::CurrentUser => std::env::var_os("APPDATA").map(|b| {
+                PathBuf::from(b)
                     .join("Microsoft")
                     .join("Windows")
                     .join("Start Menu")
-                    .join("Programs");
-                for stale in [
-                    user_programs.join("LocOps.lnk"),
-                    user_programs.join("LocOps").join("LocOps.lnk"),
-                ] {
-                    if stale.is_file() && std::fs::remove_file(&stale).is_ok() {
-                        notify_shell_delete(&stale);
-                    }
-                }
-            }
+                    .join("Programs")
+            }),
+        };
+
+        // When installing AllUsers outside an elevated worker, clean stale per-user `LocOps.lnk`
+        // left by older runs (never touching `LocOps (Portable).lnk`). Elevated workers defer
+        // `%APPDATA%` writes to `cleanup_stale_user_artifacts_after_all_users_install`.
+        if scope == InstallScope::AllUsers && !skip_user_profile_ops {
+            remove_stale_per_user_start_menu_shortcuts();
         }
 
         if create_start_menu {
@@ -1540,9 +1938,7 @@ mod win32 {
 
         if create_desktop {
             let desktop = match scope {
-                InstallScope::AllUsers => std::env::var_os("PUBLIC")
-                    .map(PathBuf::from)
-                    .map(|p| p.join("Desktop")),
+                InstallScope::AllUsers => Some(known_public_desktop_dir()),
                 InstallScope::CurrentUser => std::env::var_os("USERPROFILE")
                     .map(PathBuf::from)
                     .map(|p| p.join("Desktop")),
@@ -1553,36 +1949,58 @@ mod win32 {
             }
         }
 
-        notify_shell_icon_refresh(&target_exe);
+        if skip_user_profile_ops {
+            notify_shell_system_only(&target_exe);
+        } else {
+            notify_shell_icon_refresh(&target_exe);
+        }
         Ok(())
     }
 
-    /// Notifies Windows Explorer / Taskbar to drop stale cached icons for `target_exe`
-    /// and updates any pinned Quick Launch / TaskBar `.lnk` shortcuts pointing to LocOps.
-    pub fn notify_shell_icon_refresh(target_exe: &Path) {
+    fn remove_stale_per_user_start_menu_shortcuts() {
         if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
-            let taskbar_dir = appdata
+            let user_programs = appdata
                 .join("Microsoft")
-                .join("Internet Explorer")
-                .join("Quick Launch")
-                .join("User Pinned")
-                .join("TaskBar");
-            if taskbar_dir.is_dir() {
-                if let Ok(entries) = std::fs::read_dir(&taskbar_dir) {
-                    for entry in entries.flatten() {
-                        let lnk_path = entry.path();
-                        let is_lnk = lnk_path
-                            .extension()
-                            .and_then(|e| e.to_str())
-                            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
-                        if is_lnk {
-                            refresh_pinned_taskbar_shortcut(&lnk_path, target_exe);
-                        }
-                    }
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs");
+            for stale in [
+                user_programs.join("LocOps.lnk"),
+                user_programs.join("LocOps").join("LocOps.lnk"),
+            ] {
+                if std::fs::symlink_metadata(&stale).is_ok()
+                    && crate::validation::ensure_no_reparse_points(&stale).is_ok()
+                    && std::fs::remove_file(&stale).is_ok()
+                {
+                    notify_shell_delete(&stale);
                 }
             }
         }
+    }
 
+    pub fn cleanup_stale_user_artifacts_after_all_users_install(install_dir: &Path) {
+        remove_stale_per_user_start_menu_shortcuts();
+        cleanup_stale_user_install_state(install_dir);
+        cleanup_stale_user_registry(install_dir);
+        notify_shell_icon_refresh(&install_dir.join("locops-desktop.exe"));
+    }
+
+    pub fn remove_user_install_metadata(install_dir_if_all_users: Option<&Path>) {
+        let _ = install_dir_if_all_users;
+        remove_user_install_registry();
+        remove_user_install_state();
+    }
+
+    pub fn remove_user_app_data() -> InstallerResult<()> {
+        for data_dir in app_data_dirs() {
+            if std::fs::symlink_metadata(&data_dir).is_ok() {
+                remove_dir_all_no_reparse(&data_dir)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn notify_shell_system_only(target_exe: &Path) {
         let target_w = to_wide_null(&target_exe.to_string_lossy());
         // SAFETY: Synchronously notifying Windows Shell of updated binary icon and associations.
         unsafe {
@@ -1599,6 +2017,38 @@ mod win32 {
                 std::ptr::null(),
             );
         }
+    }
+
+    /// Notifies Windows Explorer / Taskbar to drop stale cached icons for `target_exe`
+    /// and updates any pinned Quick Launch / TaskBar `.lnk` shortcuts pointing to LocOps.
+    pub fn notify_shell_icon_refresh(target_exe: &Path) {
+        if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
+            let taskbar_dir = appdata
+                .join("Microsoft")
+                .join("Internet Explorer")
+                .join("Quick Launch")
+                .join("User Pinned")
+                .join("TaskBar");
+            if taskbar_dir.is_dir()
+                && crate::validation::ensure_no_reparse_points(&taskbar_dir).is_ok()
+            {
+                if let Ok(entries) = std::fs::read_dir(&taskbar_dir) {
+                    for entry in entries.flatten() {
+                        let lnk_path = entry.path();
+                        let is_lnk = lnk_path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+                        if is_lnk && crate::validation::ensure_no_reparse_points(&lnk_path).is_ok()
+                        {
+                            refresh_pinned_taskbar_shortcut(&lnk_path, target_exe);
+                        }
+                    }
+                }
+            }
+        }
+
+        notify_shell_system_only(target_exe);
     }
 
     fn refresh_pinned_taskbar_shortcut(shortcut_path: &Path, target_exe: &Path) {
@@ -1651,7 +2101,23 @@ mod win32 {
         }
     }
 
-    pub fn remove_shortcuts(is_all_users: bool) {
+    fn remove_shortcut_candidates(candidates: Vec<PathBuf>) {
+        for lnk in candidates {
+            if std::fs::symlink_metadata(&lnk).is_ok()
+                && crate::validation::ensure_no_reparse_points(&lnk).is_ok()
+                && std::fs::remove_file(&lnk).is_ok()
+            {
+                notify_shell_delete(&lnk);
+                if let Some(parent) = lnk.parent() {
+                    if parent.file_name().is_some_and(|n| n == "LocOps") {
+                        let _ = std::fs::remove_dir(parent);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn remove_user_shortcuts() {
         let mut candidates = Vec::new();
         if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
             let p = appdata
@@ -1662,33 +2128,28 @@ mod win32 {
             candidates.push(p.join("LocOps").join("LocOps.lnk"));
             candidates.push(p.join("LocOps.lnk"));
         }
-        if is_all_users {
-            if let Some(prog_data) = std::env::var_os("ProgramData").map(PathBuf::from) {
-                let p = prog_data
-                    .join("Microsoft")
-                    .join("Windows")
-                    .join("Start Menu")
-                    .join("Programs");
-                candidates.push(p.join("LocOps").join("LocOps.lnk"));
-                candidates.push(p.join("LocOps.lnk"));
-            }
-            if let Some(pub_dir) = std::env::var_os("PUBLIC").map(PathBuf::from) {
-                candidates.push(pub_dir.join("Desktop").join("LocOps.lnk"));
-            }
-        }
         if let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
             candidates.push(profile.join("Desktop").join("LocOps.lnk"));
         }
+        remove_shortcut_candidates(candidates);
+    }
 
-        for lnk in candidates {
-            if lnk.is_file() && std::fs::remove_file(&lnk).is_ok() {
-                notify_shell_delete(&lnk);
-                if let Some(parent) = lnk.parent() {
-                    if parent.file_name().is_some_and(|n| n == "LocOps") {
-                        let _ = std::fs::remove_dir(parent);
-                    }
-                }
-            }
+    pub fn remove_machine_shortcuts() {
+        let p = known_common_programs_dir();
+        let candidates = vec![
+            p.join("LocOps").join("LocOps.lnk"),
+            p.join("LocOps.lnk"),
+            known_public_desktop_dir().join("LocOps.lnk"),
+        ];
+        remove_shortcut_candidates(candidates);
+    }
+
+    pub fn remove_shortcuts(is_all_users: bool, include_user_scope: bool) {
+        if include_user_scope {
+            remove_user_shortcuts();
+        }
+        if is_all_users {
+            remove_machine_shortcuts();
         }
     }
 
@@ -2070,11 +2531,8 @@ mod win32 {
         unsafe {
             let _ = AllowSetForegroundWindow(ASFW_ANY);
         }
-        let system_root = std::env::var_os("SystemRoot")
-            .or_else(|| std::env::var_os("WINDIR"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-        let explorer = system_root.join("explorer.exe");
+        let sys_root = known_system_root_dir();
+        let explorer = sys_root.join("explorer.exe");
         std::process::Command::new(explorer)
             .arg(exe_path)
             .spawn()
@@ -2306,27 +2764,71 @@ mod win32 {
 
     pub fn spawn_finalize_cleanup(
         install_dir: &Path,
-        is_all_users: bool,
+        _is_all_users: bool,
         wait_pid: Option<u32>,
     ) -> InstallerResult<()> {
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+        use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+
         let current_exe = std::env::current_exe().map_err(|e| {
             crate::error::InstallerError::system(format!("Failed resolving current exe: {e}"))
         })?;
+        crate::validation::ensure_no_reparse_points(&current_exe)?;
 
-        let cleanup_dir = if is_all_users && crate::elevation::is_process_elevated() {
-            // Admin-only system temp folder when already elevated (never writable by unprivileged users)
-            let sys_root = std::env::var_os("SystemRoot")
-                .or_else(|| std::env::var_os("WINDIR"))
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-            let dir = sys_root
-                .join("Temp")
-                .join(format!("locops-cleanup-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&dir).map_err(|e| {
-                crate::error::InstallerError::io(format!(
-                    "Failed creating elevated cleanup temp dir: {e}"
-                ))
-            })?;
+        let cleanup_dir = if crate::elevation::is_process_elevated() {
+            // Admin-only `%SystemRoot%\Temp\locops-cleanup-<uuid>` created atomically with a
+            // protected Administrators/SYSTEM DACL whenever running elevated.
+            let sys_temp = known_system_root_dir().join("Temp");
+            crate::validation::ensure_no_reparse_points(&sys_temp)?;
+            if !sys_temp.is_dir() {
+                std::fs::create_dir_all(&sys_temp).map_err(|e| {
+                    crate::error::InstallerError::io(format!(
+                        "Failed ensuring elevated Temp folder '{}': {e}",
+                        sys_temp.display()
+                    ))
+                })?;
+                crate::validation::ensure_no_reparse_points(&sys_temp)?;
+            }
+            let dir = sys_temp.join(format!("locops-cleanup-{}", uuid::Uuid::new_v4()));
+            let sddl_w = to_wide_null("D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)");
+            let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+            let mut sd_size = 0u32;
+            if unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl_w.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut sd,
+                    &mut sd_size,
+                )
+            } == 0
+                || sd.is_null()
+            {
+                return Err(crate::error::InstallerError::system(
+                    "Failed constructing admin-only SDDL for cleanup directory",
+                ));
+            }
+            let sa = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: sd,
+                bInheritHandle: 0,
+            };
+            let dir_w = to_wide_null(&dir.to_string_lossy());
+            let ok = unsafe { CreateDirectoryW(dir_w.as_ptr(), &sa) };
+            let err = if ok == 0 {
+                unsafe { GetLastError() }
+            } else {
+                0
+            };
+            unsafe { LocalFree(sd as HLOCAL) };
+            if ok == 0 {
+                return Err(crate::error::InstallerError::io(format!(
+                    "Failed creating admin-restricted cleanup dir '{}' (Win32 error {err})",
+                    dir.display()
+                )));
+            }
             dir
         } else {
             let restricted = crate::elevation::create_restricted_temp_dir("locops-cleanup-")?;
@@ -2343,6 +2845,7 @@ mod win32 {
         let mut temp_dll: Option<PathBuf> = None;
         if let Some(src_dll) = current_exe.parent().map(|p| p.join("WebView2Loader.dll")) {
             if src_dll.is_file() {
+                crate::validation::ensure_no_reparse_points(&src_dll)?;
                 let dst_dll = cleanup_dir.join("WebView2Loader.dll");
                 std::fs::copy(&src_dll, &dst_dll).map_err(|e| {
                     crate::error::InstallerError::io(format!(
@@ -2479,20 +2982,33 @@ mod stub {
         Ok(())
     }
 
-    pub fn remove_install_registry(_is_all_users: bool, _remove_app_key: bool) {}
+    pub fn remove_install_registry(_is_all_users: bool, _include_user_scope: bool) {}
 
-    pub fn remove_install_state(_is_all_users: bool) {}
+    pub fn remove_install_state(_is_all_users: bool, _include_user_scope: bool) {}
 
     pub fn create_shortcuts(
         _scope: InstallScope,
         _install_dir: &Path,
         _create_start_menu: bool,
         _create_desktop: bool,
+        _skip_user_profile_ops: bool,
     ) -> InstallerResult<()> {
         Ok(())
     }
 
-    pub fn remove_shortcuts(_is_all_users: bool) {}
+    pub fn remove_user_shortcuts() {}
+
+    pub fn remove_machine_shortcuts() {}
+
+    pub fn remove_shortcuts(_is_all_users: bool, _include_user_scope: bool) {}
+
+    pub fn cleanup_stale_user_artifacts_after_all_users_install(_install_dir: &Path) {}
+
+    pub fn remove_user_install_metadata(_install_dir_if_all_users: Option<&Path>) {}
+
+    pub fn remove_user_app_data() -> InstallerResult<()> {
+        Ok(())
+    }
 
     pub fn notify_shell_icon_refresh(_target_exe: &Path) {}
 
@@ -2554,6 +3070,14 @@ mod stub {
     pub fn wait_and_activate_process_window(_pid: u32, _max_wait: std::time::Duration) {}
 
     pub fn apply_admin_protected_program_dacl(_dir: &Path) -> InstallerResult<()> {
+        Ok(())
+    }
+
+    pub fn apply_admin_protected_program_dacl_existing(_path: &Path) -> InstallerResult<()> {
+        Ok(())
+    }
+
+    pub fn ensure_admin_only_ancestors_for_service(_install_dir: &Path) -> InstallerResult<()> {
         Ok(())
     }
 
@@ -2846,5 +3370,62 @@ mod tests {
                 lnk.display()
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn service_ancestor_acl_check_accepts_program_files_and_rejects_user_writable_parent() {
+        use windows_sys::Win32::Foundation::{LocalFree, HLOCAL};
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows_sys::Win32::Security::{
+            SetFileSecurityW, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+            PSECURITY_DESCRIPTOR,
+        };
+
+        let pf_locops = known_program_files_dir().join("LocOps");
+        if known_program_files_dir().exists() {
+            assert!(
+                win32::ensure_admin_only_ancestors_for_service(&pf_locops).is_ok(),
+                "Program Files\\LocOps ancestors should be accepted for locops-caddy service"
+            );
+        }
+
+        let dir = tempdir().unwrap();
+        let writable_parent = dir.path().join("UsersWritable");
+        std::fs::create_dir_all(&writable_parent).unwrap();
+        let sddl_w: Vec<u16> = "D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;FA;;;BU)\0"
+            .encode_utf16()
+            .collect();
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        let mut sd_size = 0u32;
+        let ok_sd = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl_w.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                &mut sd_size,
+            )
+        };
+        assert_ne!(ok_sd, 0);
+        let parent_w: Vec<u16> = writable_parent
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let ok_acl = unsafe {
+            SetFileSecurityW(
+                parent_w.as_ptr(),
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                sd,
+            )
+        };
+        unsafe { LocalFree(sd as HLOCAL) };
+        assert_ne!(ok_acl, 0);
+
+        let err = win32::ensure_admin_only_ancestors_for_service(&writable_parent.join("LocOps"))
+            .unwrap_err();
+        assert_eq!(err.code, crate::error::InstallerErrorCode::Validation);
     }
 }

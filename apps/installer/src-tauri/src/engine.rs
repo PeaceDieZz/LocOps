@@ -158,6 +158,11 @@ where
                 });
             return Err(InstallerError::system(localized));
         }
+        if plan.scope == InstallScope::AllUsers {
+            system::cleanup_stale_user_artifacts_after_all_users_install(&PathBuf::from(
+                &plan.install_dir,
+            ));
+        }
         emit(InstallerProgressEvent {
             phase: "install".to_string(),
             status: "done".to_string(),
@@ -175,7 +180,7 @@ where
     }
 
     let mut logs = Vec::new();
-    execute_install_local(installer_exe, plan, &mut |pct, step, line| {
+    execute_install_local(installer_exe, plan, false, &mut |pct, step, line| {
         logs.push(line.to_string());
         emit(InstallerProgressEvent {
             phase: "install".to_string(),
@@ -207,6 +212,7 @@ where
 fn execute_install_local<F>(
     installer_exe: &Path,
     plan: &InstallPlan,
+    in_elevated_worker: bool,
     log: &mut F,
 ) -> InstallerResult<()>
 where
@@ -215,6 +221,9 @@ where
     let lang = plan.language.as_str();
     let install_dir = validate_install_plan(plan)?;
     ensure_no_reparse_points(&install_dir)?;
+    if plan.install_caddy_service {
+        system::ensure_admin_only_ancestors_for_service(&install_dir)?;
+    }
     if plan.scope == InstallScope::AllUsers || plan.install_caddy_service {
         system::apply_admin_protected_program_dacl(&install_dir)?;
     }
@@ -301,6 +310,23 @@ where
         );
         log(78, &step_uninst, &step_uninst);
         write_uninstaller_from_payload(installer_exe, &install_dir.join("uninstall.exe"))?;
+
+        if plan.scope == InstallScope::AllUsers || plan.install_caddy_service {
+            system::apply_admin_protected_program_dacl(&install_dir)?;
+            for rel in [
+                "locops-desktop.exe",
+                "locops-helper.exe",
+                "uninstall.exe",
+                "WebView2Loader.dll",
+                "caddy/caddy.exe",
+                "caddy/caddy.bootstrap.json",
+            ] {
+                let target = install_dir.join(rel);
+                if target.exists() {
+                    system::apply_admin_protected_program_dacl_existing(&target)?;
+                }
+            }
+        }
         Ok(extracted_manifest)
     })();
 
@@ -343,6 +369,7 @@ where
         &install_dir,
         plan.create_start_menu_shortcut,
         plan.create_desktop_shortcut,
+        in_elevated_worker,
     )?;
     log(
         93,
@@ -452,8 +479,10 @@ where
         });
 
         let mut worker_uninst = plan.clone();
-        // User-store CA was already handled unelevated above
+        // User-store CA was already handled unelevated above, and per-user %APPDATA% / shortcuts /
+        // HKCU cleanup runs in the non-elevated caller below after the elevated worker finishes.
         worker_uninst.revoke_local_ca = plan.revoke_local_ca && has_machine_ca;
+        worker_uninst.remove_app_data = false;
 
         let worker_plan = ElevatedWorkerPlan {
             task: ElevatedWorkerTask::Uninstall(worker_uninst),
@@ -485,6 +514,27 @@ where
                 });
             return Err(InstallerError::system(localized));
         }
+
+        // Remove per-user shortcuts, HKCU metadata, and optional app data in non-elevated context.
+        system::remove_user_shortcuts();
+        system::remove_user_install_metadata(Some(&install_dir));
+        if plan.remove_app_data {
+            let step_data = msg(
+                lang,
+                "Removing application settings, database, and backups...",
+                "Удаление данных, базы и резервных копий приложения...",
+            );
+            emit(InstallerProgressEvent {
+                phase: "uninstall".to_string(),
+                status: "running".to_string(),
+                step: step_data.clone(),
+                percent: 94,
+                log_line: Some(step_data),
+                error_message: None,
+                install_dir: Some(plan.install_dir.clone()),
+            });
+            system::remove_user_app_data()?;
+        }
         if plan.revoke_local_ca {
             let (u_left, m_left) = system::inspect_ca_trust_stores();
             if u_left || m_left {
@@ -506,6 +556,7 @@ where
     } else {
         execute_uninstall_local(
             plan,
+            false,
             false,
             Some(std::process::id()),
             &mut |pct, step, line| {
@@ -540,6 +591,7 @@ where
 
 fn execute_uninstall_local<F>(
     plan: &UninstallPlan,
+    in_elevated_worker: bool,
     machine_ca_only: bool,
     caller_pid: Option<u32>,
     log: &mut F,
@@ -638,10 +690,7 @@ where
     if plan.remove_bundled_caddy {
         let caddy_dir = install_dir.join("caddy");
         if caddy_dir.is_dir() && caddy_dir.join("caddy.exe").is_file() {
-            ensure_no_reparse_points(&caddy_dir)?;
-            fs::remove_dir_all(&caddy_dir).map_err(|e| {
-                InstallerError::io(format!("Failed removing '{}': {e}", caddy_dir.display()))
-            })?;
+            system::remove_dir_all_no_reparse(&caddy_dir)?;
         }
     }
 
@@ -657,25 +706,19 @@ where
         "Удаление ярлыков и записей реестра...",
     );
     log(84, &step_shortcuts, &step_shortcuts);
-    system::remove_shortcuts(plan.is_all_users);
-    system::remove_install_registry(plan.is_all_users, plan.remove_app_data);
-    system::remove_install_state(plan.is_all_users);
+    let include_user_scope = !in_elevated_worker;
+    system::remove_shortcuts(plan.is_all_users, include_user_scope);
+    system::remove_install_registry(plan.is_all_users, include_user_scope);
+    system::remove_install_state(plan.is_all_users, include_user_scope);
 
-    if plan.remove_app_data {
+    if plan.remove_app_data && include_user_scope {
         let step_data = msg(
             lang,
             "Removing application settings, database, and backups...",
             "Удаление данных, базы и резервных копий приложения...",
         );
         log(92, &step_data, &step_data);
-        for data_dir in system::app_data_dirs() {
-            if data_dir.is_dir() {
-                ensure_no_reparse_points(&data_dir)?;
-                fs::remove_dir_all(&data_dir).map_err(|e| {
-                    InstallerError::io(format!("Failed deleting '{}': {e}", data_dir.display()))
-                })?;
-            }
-        }
+        system::remove_user_app_data()?;
     }
 
     Ok(ca_clean)
@@ -765,6 +808,22 @@ fn execute_headless_update_local(
     let manifest_res = (|| -> InstallerResult<crate::payload::PayloadManifest> {
         let m = extract_verified_files(installer_exe, &dir, include_caddy, |_, _, _| {})?;
         write_uninstaller_from_payload(installer_exe, &dir.join("uninstall.exe"))?;
+        if is_all_users {
+            system::apply_admin_protected_program_dacl(&dir)?;
+            for rel in [
+                "locops-desktop.exe",
+                "locops-helper.exe",
+                "uninstall.exe",
+                "WebView2Loader.dll",
+                "caddy/caddy.exe",
+                "caddy/caddy.bootstrap.json",
+            ] {
+                let target = dir.join(rel);
+                if target.exists() {
+                    system::apply_admin_protected_program_dacl_existing(&target)?;
+                }
+            }
+        }
         Ok(m)
     })();
 
@@ -863,31 +922,59 @@ pub fn execute_finalize_cleanup(install_dir: &Path, wait_pid: Option<u32>) {
         system::wait_for_pid_exit(pid, std::time::Duration::from_secs(300));
     }
 
+    // Re-verify after waiting for parent exit so a post-wait junction swap cannot redirect cleanup.
+    if ensure_no_reparse_points(&valid_dir).is_err() {
+        return;
+    }
+
     finalize_cleanup_in_dir(&valid_dir);
     system::schedule_temp_self_cleanup_on_exit();
 }
 
+fn is_non_reparse_file(path: &Path) -> bool {
+    ensure_no_reparse_points(path).is_ok() && fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+}
+
+fn is_non_reparse_dir(path: &Path) -> bool {
+    ensure_no_reparse_points(path).is_ok() && fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
 fn finalize_cleanup_in_dir(valid_dir: &Path) {
+    if !is_non_reparse_dir(valid_dir) {
+        return;
+    }
     let uninst = valid_dir.join("uninstall.exe");
     let wv2_dll = valid_dir.join("WebView2Loader.dll");
-    let desktop_exists = valid_dir.join("locops-desktop.exe").exists();
+    let desktop_exists = fs::symlink_metadata(valid_dir.join("locops-desktop.exe")).is_ok();
     for _ in 0..60 {
-        if uninst.is_file() {
+        if ensure_no_reparse_points(valid_dir).is_err() {
+            return;
+        }
+        if is_non_reparse_file(&uninst) {
             system::clear_readonly_attribute(&uninst);
         }
-        let uninst_done = !uninst.exists() || fs::remove_file(&uninst).is_ok();
-        if !desktop_exists && wv2_dll.is_file() {
+        let uninst_done = ensure_no_reparse_points(&uninst).is_err()
+            || fs::symlink_metadata(&uninst).is_err()
+            || (is_non_reparse_file(&uninst) && fs::remove_file(&uninst).is_ok());
+
+        if !desktop_exists && is_non_reparse_file(&wv2_dll) {
             system::clear_readonly_attribute(&wv2_dll);
         }
-        let dll_done = desktop_exists || !wv2_dll.exists() || fs::remove_file(&wv2_dll).is_ok();
+        let dll_done = desktop_exists
+            || ensure_no_reparse_points(&wv2_dll).is_err()
+            || fs::symlink_metadata(&wv2_dll).is_err()
+            || (is_non_reparse_file(&wv2_dll) && fs::remove_file(&wv2_dll).is_ok());
         if uninst_done && dll_done {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
 
-    if !desktop_exists {
+    if !desktop_exists && is_non_reparse_dir(valid_dir) {
         for attempt in 0..20 {
+            if ensure_no_reparse_points(valid_dir).is_err() {
+                return;
+            }
             system::clear_readonly_attribute(valid_dir);
             match fs::remove_dir(valid_dir) {
                 Ok(()) => break,
@@ -900,13 +987,13 @@ fn finalize_cleanup_in_dir(valid_dir: &Path) {
         }
     }
 
-    if uninst.is_file() {
+    if is_non_reparse_file(&uninst) {
         system::schedule_file_delete_on_reboot(&uninst);
     }
-    if !desktop_exists && wv2_dll.is_file() {
+    if !desktop_exists && is_non_reparse_file(&wv2_dll) {
         system::schedule_file_delete_on_reboot(&wv2_dll);
     }
-    if !desktop_exists && valid_dir.is_dir() {
+    if !desktop_exists && is_non_reparse_dir(valid_dir) {
         let dir_only_holds_deferred = fs::read_dir(valid_dir)
             .map(|rd| {
                 rd.flatten().all(|e| {
@@ -915,7 +1002,7 @@ fn finalize_cleanup_in_dir(valid_dir: &Path) {
                 })
             })
             .unwrap_or(false);
-        if dir_only_holds_deferred {
+        if dir_only_holds_deferred && is_non_reparse_dir(valid_dir) {
             system::schedule_file_delete_on_reboot(valid_dir);
         }
     }
@@ -928,12 +1015,7 @@ pub fn execute_elevated_worker(plan_path: &Path, result_path: &Path) -> Installe
     let current_exe = std::env::current_exe().map_err(|e| {
         InstallerError::system(format!("Failed resolving elevated worker executable: {e}"))
     })?;
-    let raw = fs::read(plan_path).map_err(|e| {
-        InstallerError::io(format!(
-            "Failed reading elevated plan '{}': {e}",
-            plan_path.display()
-        ))
-    })?;
+    let raw = crate::elevation::read_bounded_no_reparse_file(plan_path, 256 * 1024)?;
     let worker_plan: ElevatedWorkerPlan = serde_json::from_slice(&raw)
         .map_err(|e| InstallerError::validation(format!("Invalid elevated worker plan: {e}")))?;
 
@@ -941,16 +1023,18 @@ pub fn execute_elevated_worker(plan_path: &Path, result_path: &Path) -> Installe
     let mut ca_clean = true;
     let exec_res: InstallerResult<()> = match &worker_plan.task {
         ElevatedWorkerTask::Install(plan) => {
-            execute_install_local(&current_exe, plan, &mut |_, _, line| {
+            execute_install_local(&current_exe, plan, true, &mut |_, _, line| {
                 logs.push(line.to_string())
             })
         }
-        ElevatedWorkerTask::Uninstall(plan) => {
-            execute_uninstall_local(plan, true, worker_plan.caller_pid, &mut |_, _, line| {
-                logs.push(line.to_string())
-            })
-            .map(|clean| ca_clean = clean)
-        }
+        ElevatedWorkerTask::Uninstall(plan) => execute_uninstall_local(
+            plan,
+            true,
+            true,
+            worker_plan.caller_pid,
+            &mut |_, _, line| logs.push(line.to_string()),
+        )
+        .map(|clean| ca_clean = clean),
         ElevatedWorkerTask::HeadlessUpdate {
             install_dir,
             is_all_users,
@@ -979,8 +1063,7 @@ pub fn execute_elevated_worker(plan_path: &Path, result_path: &Path) -> Installe
 
     let bytes = serde_json::to_vec_pretty(&result)
         .map_err(|e| InstallerError::io(format!("Failed serializing worker result: {e}")))?;
-    fs::write(result_path, bytes)
-        .map_err(|e| InstallerError::io(format!("Failed writing worker result: {e}")))?;
+    crate::elevation::write_new_no_reparse_file(result_path, &bytes)?;
     if result.success {
         Ok(())
     } else {

@@ -716,13 +716,22 @@ pub fn write_uninstaller_stub(exe_path: &Path, dest_uninstall_exe: &Path) -> Ins
     let mut src = File::open(exe_path)
         .map_err(|e| InstallerError::io(format!("Failed opening installer binary: {e}")))?;
     let mut limited = std::io::Read::by_ref(&mut src).take(trailer.payload_offset);
-    let mut dst = File::create(dest_uninstall_exe).map_err(|e| {
+    let parent = dest_uninstall_exe.parent().ok_or_else(|| {
         InstallerError::io(format!(
-            "Failed writing uninstaller '{}': {e}",
+            "Destination path '{}' has no parent directory",
             dest_uninstall_exe.display()
         ))
     })?;
-    let copied = std::io::copy(&mut limited, &mut dst)
+    let mut temp_file = tempfile::Builder::new()
+        .prefix(".locops-uninst-")
+        .tempfile_in(parent)
+        .map_err(|e| {
+            InstallerError::io(format!(
+                "Failed creating temp uninstaller in '{}': {e}",
+                parent.display()
+            ))
+        })?;
+    let copied = std::io::copy(&mut limited, &mut temp_file)
         .map_err(|e| InstallerError::io(format!("Failed copying uninstaller bytes: {e}")))?;
     if copied != trailer.payload_offset {
         return Err(InstallerError::integrity(format!(
@@ -730,22 +739,164 @@ pub fn write_uninstaller_stub(exe_path: &Path, dest_uninstall_exe: &Path) -> Ins
             trailer.payload_offset
         )));
     }
-    dst.flush()
+    temp_file
+        .flush()
         .map_err(|e| InstallerError::io(format!("Failed flushing uninstaller: {e}")))?;
+    temp_file.persist(dest_uninstall_exe).map_err(|e| {
+        InstallerError::io(format!(
+            "Failed finalizing uninstaller '{}': {}",
+            dest_uninstall_exe.display(),
+            e.error
+        ))
+    })?;
     Ok(())
+}
+
+struct VerifiedPayloadFile {
+    file: File,
+}
+
+impl VerifiedPayloadFile {
+    fn as_file_mut(&mut self) -> &mut File {
+        &mut self.file
+    }
+}
+
+#[cfg(windows)]
+fn create_exclusive_payload_temp_file() -> InstallerResult<VerifiedPayloadFile> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::{
+        GetLastError, LocalFree, GENERIC_READ, GENERIC_WRITE, HLOCAL, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, FILE_FLAG_DELETE_ON_CLOSE,
+        FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
+    let sddl = crate::elevation::build_owner_restricted_file_sddl()?;
+    let sddl_w: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let mut sd_size = 0u32;
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl_w.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            &mut sd_size,
+        )
+    } == 0
+        || sd.is_null()
+    {
+        return Err(InstallerError::system(
+            "Failed constructing restricted SDDL for payload buffer",
+        ));
+    }
+
+    let base_temp = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|p| p.join("Temp"))
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
+    ensure_no_reparse_points(&base_temp)?;
+    let temp_path = base_temp.join(format!("locops-pkg-{}.tmp", uuid::Uuid::new_v4()));
+    let path_w: Vec<u16> = temp_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd,
+        bInheritHandle: 0,
+    };
+    // SAFETY: Creates an exclusive (`dwShareMode = 0`) temporary payload buffer with
+    // `CREATE_NEW`, `FILE_FLAG_DELETE_ON_CLOSE`, and `FILE_FLAG_OPEN_REPARSE_POINT`.
+    let handle = unsafe {
+        CreateFileW(
+            path_w.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            &sa,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        )
+    };
+    let err = if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        unsafe { GetLastError() }
+    } else {
+        0
+    };
+    unsafe { LocalFree(sd as HLOCAL) };
+
+    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        return Err(InstallerError::io(format!(
+            "Failed creating exclusive temp payload buffer '{}' (Win32 error {err})",
+            temp_path.display()
+        )));
+    }
+    // SAFETY: `handle` is a valid exclusive Win32 handle owned by this `File`.
+    Ok(VerifiedPayloadFile {
+        file: unsafe { File::from_raw_handle(handle.cast()) },
+    })
+}
+
+#[cfg(not(windows))]
+struct UnixTempPayload {
+    file: File,
+    path: PathBuf,
+}
+
+#[cfg(not(windows))]
+impl Drop for UnixTempPayload {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(not(windows))]
+struct VerifiedPayloadFile {
+    inner: UnixTempPayload,
+}
+
+#[cfg(not(windows))]
+impl VerifiedPayloadFile {
+    fn as_file_mut(&mut self) -> &mut File {
+        &mut self.inner.file
+    }
+}
+
+#[cfg(not(windows))]
+fn create_exclusive_payload_temp_file() -> InstallerResult<VerifiedPayloadFile> {
+    let base = std::env::temp_dir();
+    let path = base.join(format!("locops-pkg-{}.tmp", uuid::Uuid::new_v4()));
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| InstallerError::io(format!("Failed creating temp payload buffer: {e}")))?;
+    Ok(VerifiedPayloadFile {
+        inner: UnixTempPayload { file, path },
+    })
 }
 
 fn copy_verified_payload_to_temp(
     exe_path: &Path,
     trailer: &PayloadTrailer,
-) -> InstallerResult<tempfile::NamedTempFile> {
+) -> InstallerResult<VerifiedPayloadFile> {
     let mut src = File::open(exe_path)
         .map_err(|e| InstallerError::io(format!("Failed opening installer binary: {e}")))?;
     src.seek(SeekFrom::Start(trailer.payload_offset))
         .map_err(|e| InstallerError::io(format!("Failed seeking payload offset: {e}")))?;
 
-    let mut temp_zip = tempfile::NamedTempFile::new()
-        .map_err(|e| InstallerError::io(format!("Failed creating temp payload buffer: {e}")))?;
+    let mut temp_zip = create_exclusive_payload_temp_file()?;
     let mut hasher = Sha256::new();
     let mut remaining = trailer.payload_len;
     let mut buf = [0u8; 64 * 1024];
@@ -762,11 +913,13 @@ fn copy_verified_payload_to_temp(
         }
         hasher.update(&buf[..n]);
         temp_zip
+            .as_file_mut()
             .write_all(&buf[..n])
             .map_err(|e| InstallerError::io(format!("Failed buffering payload stream: {e}")))?;
         remaining -= n as u64;
     }
     temp_zip
+        .as_file_mut()
         .flush()
         .map_err(|e| InstallerError::io(format!("Failed flushing buffered payload: {e}")))?;
 
