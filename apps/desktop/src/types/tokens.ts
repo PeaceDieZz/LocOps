@@ -19,6 +19,8 @@ export type CardVariant = 'default' | 'elevated' | 'interactive';
 
 export type SwitchSize = 'sm' | 'md';
 
+export type SwitchTone = 'accent' | 'status';
+
 export type IconName =
   | 'check'
   | 'check-circle'

@@ -19,3 +19,8 @@ export interface NavigationItem {
   icon: IconName;
   shortcutHint: string;
 }
+
+export interface TrayOpenedPayload {
+  mainVisible: boolean;
+  minimizeToTray: boolean;
+}

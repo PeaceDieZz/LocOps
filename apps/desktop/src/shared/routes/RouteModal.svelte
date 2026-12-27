@@ -1,10 +1,11 @@
 ﻿<script lang="ts">
   import { untrack } from 'svelte';
   import { t, formatAppError, formatProbeMessage } from '../i18n/localizationService.svelte';
-  import { Button, Checkbox, Icon, Modal, Select, Switch, Tooltip, cn } from '../ui';
+  import { Button, Checkbox, Icon, Modal, Select, Switch, cn } from '../ui';
   import { notificationService } from '../notifications/notificationService.svelte';
   import { domainService } from '../domains/domainService.svelte';
   import { isLocalDomain, routeService, serializeTlsMode } from './routeService.svelte';
+  import RouteHeadersSection from './RouteHeadersSection.svelte';
   import { certificateService } from '../certificates/certificateService.svelte';
   import { firewallService } from '../firewall/firewallService.svelte';
   import { projectService } from '../projects/projectService.svelte';
@@ -96,11 +97,6 @@
     { value: 'InternalCa', label: t('routes.tlsInternalOption') },
     { value: 'CustomCert', label: t('routes.tlsCustomOption') },
     { value: 'Disabled', label: t('routes.tlsDisabledOption') },
-  ]);
-
-  const headerDirectionItems = $derived([
-    { value: 'request', label: t('routes.headerDirectionRequest') },
-    { value: 'response', label: t('routes.headerDirectionResponse') },
   ]);
 
   $effect(() => {
@@ -718,59 +714,7 @@
     </div>
 
     <!-- Custom Headers Section -->
-    <div
-      class="flex flex-col gap-2.5 rounded-[var(--radius-md)] border border-border-subtle bg-surface p-3.5"
-    >
-      <div class="flex items-center justify-between gap-2">
-        <div>
-          <h4 class="m-0 text-xs font-semibold text-foreground">{t('routes.headersTitle')}</h4>
-          <p class="m-0 text-xs text-muted-fg">{t('routes.headersSubtitle')}</p>
-        </div>
-        <Button variant="outline" size="sm" onclick={addHeader}>
-          <Icon name="plus" size={13} />
-          <span>{t('routes.addHeader')}</span>
-        </Button>
-      </div>
-
-      {#if customHeaders.length > 0}
-        <div class="flex flex-col gap-2 pt-1">
-          {#each customHeaders as header, idx (idx)}
-            <div class="grid grid-cols-1 gap-2 sm:grid-cols-[120px_1fr_1fr_auto] sm:items-center">
-              <Select
-                size="sm"
-                items={headerDirectionItems}
-                value={header.direction}
-                onchange={(next) => {
-                  header.direction = next as HeaderRule['direction'];
-                }}
-              />
-              <input
-                type="text"
-                bind:value={header.name}
-                placeholder="X-Custom-Header"
-                class="h-[var(--density-control-height-sm)] rounded-[var(--radius-sm)] border border-border bg-background px-2.5 font-mono text-xs text-foreground placeholder:text-muted-fg focus:border-accent focus:outline-none"
-              />
-              <input
-                type="text"
-                bind:value={header.value}
-                placeholder={t('routes.headerValuePlaceholder')}
-                class="h-[var(--density-control-height-sm)] rounded-[var(--radius-sm)] border border-border bg-background px-2.5 font-mono text-xs text-foreground placeholder:text-muted-fg focus:border-accent focus:outline-none"
-              />
-              <Tooltip text={t('routes.removeHeaderTitle')}>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  ariaLabel={t('routes.removeHeaderTitle')}
-                  onclick={() => removeHeader(idx)}
-                >
-                  <Icon name="trash" size={13} class="text-danger-fg" />
-                </Button>
-              </Tooltip>
-            </div>
-          {/each}
-        </div>
-      {/if}
-    </div>
+    <RouteHeadersSection bind:customHeaders onadd={addHeader} onremove={removeHeader} />
 
     <!-- Auto Apply to Caddy -->
     <div

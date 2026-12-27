@@ -1,9 +1,7 @@
 <script lang="ts">
   import { Switch as BitsSwitch, useId } from 'bits-ui';
-  import type { SwitchSize } from '../../types/tokens';
+  import type { SwitchSize, SwitchTone } from '../../types/tokens';
   import { cn } from './utils';
-
-  type SwitchTone = 'accent' | 'status';
 
   interface Props {
     checked?: boolean;

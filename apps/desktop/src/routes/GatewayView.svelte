@@ -1,17 +1,7 @@
 ﻿<script lang="ts">
   import { onMount } from 'svelte';
   import { t, formatAppError } from '../shared/i18n/localizationService.svelte';
-  import {
-    Badge,
-    Button,
-    Checkbox,
-    Collapsible,
-    CopyButton,
-    Icon,
-    Modal,
-    Skeleton,
-    cn,
-  } from '../shared/ui';
+  import { Badge, Button, Collapsible, CopyButton, Icon, Skeleton, cn } from '../shared/ui';
   import { notificationService } from '../shared/notifications/notificationService.svelte';
   import { navigationStore } from '../shared/layout/navigation.svelte';
   import { gatewayService } from '../shared/gateway/gatewayService.svelte';
@@ -20,6 +10,7 @@
   import { routeService } from '../shared/routes/routeService.svelte';
   import GatewayConfigPanel from '../shared/gateway/GatewayConfigPanel.svelte';
   import GatewayCertificatesPanel from '../shared/certificates/GatewayCertificatesPanel.svelte';
+  import GatewayServiceModals from '../shared/gateway/GatewayServiceModals.svelte';
 
   let isDetailsExpanded = $state(false);
   let isOperating = $state(false);
@@ -829,179 +820,20 @@
   </div>
 </div>
 
-<!-- Download & Install Bundled Caddy Modal -->
-<Modal
-  bind:open={isDownloadModalOpen}
-  title={t('gateway.downloadModalTitle')}
-  description={t('gateway.downloadModalDesc')}
-  size="sm"
-  testId="gateway-download-caddy-modal"
->
-  <div class="flex flex-col gap-3">
-    <Checkbox
-      bind:checked={downloadInstallService}
-      label={t('gateway.downloadInstallServiceLabel')}
-      description={t('gateway.downloadInstallServiceDesc')}
-      disabled={isOperating}
-      testId="gateway-download-install-service-checkbox"
-    />
-    <Checkbox
-      bind:checked={downloadAutoStart}
-      label={t('gateway.downloadAutoStartLabel')}
-      description={t('gateway.downloadAutoStartDesc')}
-      disabled={isOperating || !downloadInstallService}
-      testId="gateway-download-autostart-checkbox"
-    />
-  </div>
-  {#snippet footer()}
-    <div class="flex justify-end gap-2">
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={isOperating}
-        onclick={() => (isDownloadModalOpen = false)}
-      >
-        {t('common.cancel')}
-      </Button>
-      <Button
-        variant="primary"
-        size="sm"
-        loading={operatingAction === 'download'}
-        disabled={isOperating}
-        onclick={confirmDownloadBundledCaddy}
-      >
-        {operatingAction === 'download'
-          ? t('gateway.downloadDownloading')
-          : t('gateway.downloadConfirmBtn')}
-      </Button>
-    </div>
-  {/snippet}
-</Modal>
-
-<!-- Install Managed Caddy Service Modal -->
-<Modal
-  bind:open={isInstallModalOpen}
-  title={t('gateway.installModalTitle')}
-  description={t('gateway.installModalDesc')}
-  size="sm"
-  testId="gateway-install-service-modal"
->
-  <div class="flex flex-col gap-3">
-    <Checkbox
-      bind:checked={installAutoStart}
-      label={t('gateway.installAutoStartLabel')}
-      description={t('gateway.installAutoStartDesc')}
-      disabled={isOperating}
-      testId="gateway-install-autostart-checkbox"
-    />
-  </div>
-  {#snippet footer()}
-    <div class="flex justify-end gap-2">
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={isOperating}
-        onclick={() => (isInstallModalOpen = false)}
-      >
-        {t('common.cancel')}
-      </Button>
-      <Button
-        variant="primary"
-        size="sm"
-        loading={operatingAction === 'install'}
-        disabled={isOperating}
-        onclick={confirmInstallService}
-      >
-        {operatingAction === 'install' ? t('gateway.operating') : t('gateway.installConfirmBtn')}
-      </Button>
-    </div>
-  {/snippet}
-</Modal>
-
-<!-- Uninstall Caddy Service Modal -->
-<Modal
-  bind:open={isUninstallModalOpen}
-  title={t('gateway.uninstallModalTitle')}
-  description={t('gateway.uninstallModalDesc', {
-    serviceName: discovery?.service_name ?? 'locops-caddy',
-  })}
-  size="sm"
-  testId="gateway-uninstall-service-modal"
->
-  <div class="flex flex-col gap-3">
-    {#if discovery?.bundled_binary_path}
-      <Checkbox
-        bind:checked={uninstallRemoveFiles}
-        label={t('gateway.uninstallRemoveFilesLabel')}
-        disabled={isOperating}
-        testId="gateway-uninstall-remove-files-checkbox"
-      />
-    {/if}
-    {#if !discovery?.is_bundled_binary}
-      <div
-        class="flex items-start gap-2 rounded-[var(--radius-md)] border border-warning-border bg-warning-bg px-3 py-2.5 text-xs text-warning-fg"
-      >
-        <Icon name="alert-triangle" size={14} class="mt-0.5 shrink-0" />
-        <span>{t('gateway.uninstallExternalNote')}</span>
-      </div>
-    {/if}
-  </div>
-  {#snippet footer()}
-    <div class="flex justify-end gap-2">
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={isOperating}
-        onclick={() => (isUninstallModalOpen = false)}
-      >
-        {t('common.cancel')}
-      </Button>
-      <Button
-        variant="danger"
-        size="sm"
-        loading={operatingAction === 'uninstall'}
-        disabled={isOperating}
-        onclick={confirmUninstallService}
-      >
-        {operatingAction === 'uninstall'
-          ? t('gateway.operating')
-          : t('gateway.uninstallConfirmBtn')}
-      </Button>
-    </div>
-  {/snippet}
-</Modal>
-
-<!-- Remove Bundled Caddy Files Modal -->
-<Modal
-  bind:open={isRemoveFilesModalOpen}
-  title={t('gateway.removeFilesModalTitle')}
-  description={t('gateway.removeFilesModalDesc', {
-    path: discovery?.bundled_binary_path ?? '',
-  })}
-  size="sm"
-  testId="gateway-remove-files-modal"
->
-  {#snippet footer()}
-    <div class="flex justify-end gap-2">
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={isOperating}
-        onclick={() => (isRemoveFilesModalOpen = false)}
-      >
-        {t('common.cancel')}
-      </Button>
-      <Button
-        variant="danger"
-        size="sm"
-        loading={operatingAction === 'remove_files'}
-        disabled={isOperating}
-        onclick={confirmRemoveBundledFiles}
-      >
-        {operatingAction === 'remove_files'
-          ? t('gateway.operating')
-          : t('gateway.removeFilesConfirmBtn')}
-      </Button>
-    </div>
-  {/snippet}
-</Modal>
+<GatewayServiceModals
+  {discovery}
+  {isOperating}
+  {operatingAction}
+  bind:isDownloadModalOpen
+  bind:downloadInstallService
+  bind:downloadAutoStart
+  onConfirmDownload={confirmDownloadBundledCaddy}
+  bind:isInstallModalOpen
+  bind:installAutoStart
+  onConfirmInstall={confirmInstallService}
+  bind:isUninstallModalOpen
+  bind:uninstallRemoveFiles
+  onConfirmUninstall={confirmUninstallService}
+  bind:isRemoveFilesModalOpen
+  onConfirmRemoveFiles={confirmRemoveBundledFiles}
+/>

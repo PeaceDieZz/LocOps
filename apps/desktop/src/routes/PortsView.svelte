@@ -5,11 +5,10 @@
     Badge,
     Button,
     Card,
-    Collapsible,
+    ConfirmModal,
     CopyButton,
     EmptyState,
     Icon,
-    Modal,
     SearchInput,
     Skeleton,
     Switch,
@@ -27,6 +26,7 @@
     toggleFirewallProfile,
   } from '../shared/firewall/firewallService.svelte';
   import PortModal from '../shared/firewall/PortModal.svelte';
+  import DiscoveredRulesSection from '../shared/firewall/DiscoveredRulesSection.svelte';
   import type {
     FirewallAction,
     FirewallProfile,
@@ -803,82 +803,22 @@
     </Card>
 
     <!-- Section 3: Discovered OS Rules (Collapsible) -->
-    <Collapsible
+    <DiscoveredRulesSection
       bind:open={showDiscoveredRules}
-      title={t('ports.discovered.title', { count: String(firewallService.discoveredRules.length) })}
-      subtitle={t('ports.discovered.hint')}
-    >
-      <div
-        class="max-h-[360px] overflow-auto rounded-[var(--radius-sm)] border border-border-subtle bg-background"
-      >
-        <table class="w-full border-collapse text-left text-xs">
-          <thead>
-            <tr
-              class="border-b border-border-subtle bg-[color-mix(in_srgb,var(--bg-canvas)_40%,var(--bg-primary))] text-[11px] font-semibold text-muted-fg uppercase"
-            >
-              <th class="px-3 py-2">{t('ports.table.name')}</th>
-              <th class="px-3 py-2">{t('ports.table.direction')}</th>
-              <th class="px-3 py-2">{t('ports.table.action')}</th>
-              <th class="px-3 py-2">{t('ports.table.status')}</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border-subtle">
-            {#each firewallService.discoveredRules as osRule, idx (`${osRule.name}:${osRule.direction}:${osRule.action}:${idx}`)}
-              <tr class="hover:bg-surface-hover/40">
-                <td class="px-3 py-2 font-mono text-foreground">{osRule.name}</td>
-                <td class="px-3 py-2">
-                  <Badge variant="neutral">
-                    {osRule.direction === 'Inbound'
-                      ? t('firewall.direction.inbound')
-                      : t('firewall.direction.outbound')}
-                  </Badge>
-                </td>
-                <td class="px-3 py-2">
-                  <Badge variant={osRule.action === 'Allow' ? 'success' : 'neutral'}>
-                    {osRule.action === 'Allow'
-                      ? t('firewall.action.allow')
-                      : t('firewall.action.block')}
-                  </Badge>
-                </td>
-                <td class="px-3 py-2">
-                  <span
-                    class={cn(
-                      'text-[11px] font-medium',
-                      osRule.enabled ? 'text-success-fg' : 'text-muted-fg'
-                    )}
-                  >
-                    {osRule.enabled ? t('common.enabled') : t('common.disabled')}
-                  </span>
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-    </Collapsible>
+      rules={firewallService.discoveredRules}
+    />
   </div>
 </div>
 
 <PortModal bind:open={isPortModalOpen} {ruleToEdit} />
 
 {#if ruleToDelete}
-  <Modal
-    open={true}
+  <ConfirmModal
     title={t('common.delete')}
-    onclose={cancelDeleteRule}
-    size="sm"
+    description={t('ports.confirm.delete', { port: String(ruleToDelete.port) })}
+    loading={isDeletingRule}
     testId="delete-port-rule-modal"
-  >
-    <p class="m-0 text-[13px] leading-relaxed text-secondary-fg">
-      {t('ports.confirm.delete', { port: String(ruleToDelete.port) })}
-    </p>
-    {#snippet footer()}
-      <Button variant="secondary" onclick={cancelDeleteRule} disabled={isDeletingRule}>
-        {t('common.cancel')}
-      </Button>
-      <Button variant="danger" onclick={confirmDeleteRule} loading={isDeletingRule}>
-        {t('common.delete')}
-      </Button>
-    {/snippet}
-  </Modal>
+    oncancel={cancelDeleteRule}
+    onconfirm={confirmDeleteRule}
+  />
 {/if}

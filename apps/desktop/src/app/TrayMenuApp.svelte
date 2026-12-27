@@ -12,14 +12,9 @@
   import { trayService } from '../shared/layout/trayService.svelte';
   import { Badge, Button, Icon, Switch, densityStore, cn } from '../shared/ui';
   import locopsLogo from '../assets/locops-logo.png';
-  import type { NavigationView } from '../types/navigation';
+  import type { NavigationView, TrayOpenedPayload } from '../types/navigation';
   import type { AppSettings } from '../types/settings';
   import type { DensityMode, IconName } from '../types/tokens';
-
-  interface TrayOpenedPayload {
-    mainVisible: boolean;
-    minimizeToTray: boolean;
-  }
 
   let mainVisible = $state(true);
   let minimizeToTray = $state(true);

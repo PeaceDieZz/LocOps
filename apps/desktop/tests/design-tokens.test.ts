@@ -84,7 +84,13 @@ describe('Design tokens & Svelte UI hygiene', () => {
     const violations: Array<{ file: string; line: number; tag: string }> = [];
     // Matches `<tag ... title=...` across lines, while ignoring component props on Modal/Collapsible/EmptyState/CopyButton
     const tagRegex = /<([A-Za-z][A-Za-z0-9._-]*)[^>]*?\btitle\s*=/gs;
-    const allowedComponents = new Set(['Modal', 'Collapsible', 'EmptyState', 'CopyButton']);
+    const allowedComponents = new Set([
+      'Modal',
+      'ConfirmModal',
+      'Collapsible',
+      'EmptyState',
+      'CopyButton',
+    ]);
 
     for (const filePath of svelteFiles) {
       const content = readFileSync(filePath, 'utf8');

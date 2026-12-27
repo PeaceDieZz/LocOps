@@ -14,6 +14,7 @@
   import { routeService } from '../shared/routes/routeService.svelte';
   import { navigationStore } from '../shared/layout/navigation.svelte';
   import RouteModal from '../shared/routes/RouteModal.svelte';
+  import DockerPortExplainModal from '../shared/docker/DockerPortExplainModal.svelte';
   import { notificationService } from '../shared/notifications/notificationService.svelte';
   import { isTauriEnvironment } from '../shared/layout/window';
   import type {
@@ -28,7 +29,6 @@
     CopyButton,
     EmptyState,
     Icon,
-    Modal,
     SearchInput,
     Skeleton,
     Tooltip,
@@ -547,80 +547,13 @@
   />
 
   {#if explanationModalData}
-    {@const composeYamlSnippet = `ports:\n  - "${explanationModalData.composeExample ?? ''}"`}
-    <Modal
-      open={true}
-      title={t('docker.quickRoute.explainTitle')}
-      description={`${explanationModalData.containerName} · ${explanationModalData.binding.container_port}/${explanationModalData.binding.protocol.toUpperCase()}`}
+    <DockerPortExplainModal
+      containerName={explanationModalData.containerName}
+      binding={explanationModalData.binding}
+      reasonCode={explanationModalData.reasonCode}
+      cliExample={explanationModalData.cliExample}
+      composeExample={explanationModalData.composeExample}
       onclose={() => (explanationModalData = null)}
-      size="md"
-      testId="docker-ineligible-modal"
-    >
-      <div class="flex flex-col gap-3.5 text-xs">
-        <div
-          class="flex items-start gap-2.5 rounded-[var(--radius-md)] border border-warning-border bg-warning-bg px-3.5 py-2.5 text-warning-fg"
-        >
-          <Icon name="alert-triangle" size={15} class="mt-0.5 shrink-0" />
-          <div class="flex flex-col gap-1">
-            <span class="font-semibold">
-              {t(`docker.quickRoute.reason.${explanationModalData.reasonCode}.title`)}
-            </span>
-            <p class="m-0 leading-relaxed">
-              {t(`docker.quickRoute.reason.${explanationModalData.reasonCode}.desc`, {
-                containerPort: explanationModalData.binding.container_port,
-                protocol: explanationModalData.binding.protocol.toUpperCase(),
-              })}
-            </p>
-          </div>
-        </div>
-
-        {#if explanationModalData.cliExample}
-          <div class="flex flex-col gap-1.5">
-            <span class="font-medium text-secondary-fg">
-              {t('docker.quickRoute.publishCliLabel')}
-            </span>
-            <div
-              class="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-border-subtle bg-background px-3 py-2"
-            >
-              <code class="font-mono text-xs text-foreground">
-                {explanationModalData.cliExample}
-              </code>
-              <CopyButton
-                text={explanationModalData.cliExample}
-                title={t('docker.quickRoute.copySnippet')}
-              />
-            </div>
-          </div>
-        {/if}
-
-        {#if explanationModalData.composeExample}
-          <div class="flex flex-col gap-1.5">
-            <span class="font-medium text-secondary-fg">
-              {t('docker.quickRoute.publishComposeLabel')}
-            </span>
-            <div
-              class="flex items-start justify-between gap-2 rounded-[var(--radius-sm)] border border-border-subtle bg-background px-3 py-2"
-            >
-              <pre
-                class="m-0 font-mono text-xs leading-relaxed text-foreground">{composeYamlSnippet}</pre>
-              <CopyButton text={composeYamlSnippet} title={t('docker.quickRoute.copySnippet')} />
-            </div>
-            <p class="m-0 text-[11px] leading-relaxed text-muted-fg">
-              {t('docker.quickRoute.composeLoopbackHint')}
-            </p>
-          </div>
-        {/if}
-
-        <p class="m-0 text-[11px] leading-relaxed text-muted-fg">
-          {t('docker.quickRoute.readOnlyNote')}
-        </p>
-      </div>
-
-      {#snippet footer()}
-        <Button variant="outline" size="sm" onclick={() => (explanationModalData = null)}>
-          {t('common.close')}
-        </Button>
-      {/snippet}
-    </Modal>
+    />
   {/if}
 </div>

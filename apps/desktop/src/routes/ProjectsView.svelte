@@ -4,12 +4,9 @@
   import {
     Badge,
     Button,
-    ColorPickerPopover,
     CopyButton,
     EmptyState,
     Icon,
-    Input,
-    Modal,
     SearchInput,
     Skeleton,
     Tooltip,
@@ -19,56 +16,14 @@
   import { projectService } from '../shared/projects/projectService.svelte';
   import { routeService } from '../shared/routes/routeService.svelte';
   import { navigationStore } from '../shared/layout/navigation.svelte';
-  import {
-    PROJECT_COLOR_PRESETS,
-    normalizeProjectColor,
-    resolveColorInputHex,
-    resolveProjectColorCss,
-  } from '../shared/projects/projectColors';
+  import { normalizeProjectColor, resolveProjectColorCss } from '../shared/projects/projectColors';
+  import { resolveProjectIcon } from '../shared/projects/projectIcons';
+  import ProjectFormModal from '../shared/projects/ProjectFormModal.svelte';
+  import ProjectDeleteModal from '../shared/projects/ProjectDeleteModal.svelte';
   import type { Project } from '../types/domain';
   import type { IconName } from '../types/tokens';
 
   const COLLAPSED_STORAGE_KEY = 'locops_collapsed_projects';
-
-  const PROJECT_ICONS: { id: IconName; label: string }[] = [
-    { id: 'folder', label: 'Folder' },
-    { id: 'globe', label: 'Web' },
-    { id: 'server', label: 'Server' },
-    { id: 'database', label: 'Database' },
-    { id: 'terminal', label: 'CLI' },
-    { id: 'file-code', label: 'Code' },
-    { id: 'git-merge', label: 'Repo' },
-    { id: 'shield', label: 'Security' },
-    { id: 'key-round', label: 'Auth' },
-    { id: 'activity', label: 'Telemetry' },
-    { id: 'network', label: 'Network' },
-    { id: 'settings', label: 'Service' },
-    { id: 'box', label: 'Box' },
-    { id: 'cpu', label: 'Compute' },
-    { id: 'cloud', label: 'Cloud' },
-    { id: 'layers', label: 'Stack' },
-    { id: 'package', label: 'Package' },
-    { id: 'rocket', label: 'Deploy' },
-    { id: 'braces', label: 'JSON / API' },
-    { id: 'webhook', label: 'Webhook' },
-    { id: 'container', label: 'Container' },
-    { id: 'hard-drive', label: 'Storage' },
-    { id: 'smartphone', label: 'Mobile' },
-    { id: 'layout-grid', label: 'Dashboard' },
-    { id: 'flame', label: 'Hot App' },
-    { id: 'zap', label: 'Fast Worker' },
-    { id: 'bot', label: 'AI / Bot' },
-    { id: 'mail', label: 'Mail' },
-  ];
-
-  const ALLOWED_ICON_SET = new Set<string>(PROJECT_ICONS.map((item) => item.id));
-
-  function resolveProjectIcon(icon?: string | null): IconName {
-    if (icon && ALLOWED_ICON_SET.has(icon)) {
-      return icon as IconName;
-    }
-    return 'folder';
-  }
 
   function loadCollapsedState(): Record<string, boolean> {
     if (typeof window === 'undefined') return {};
@@ -116,9 +71,6 @@
   let activeRoutesCount = $derived(routes.filter((r) => r.status === 'Active').length);
   const routesToDelete = $derived(projectToDelete ? getProjectRoutes(projectToDelete.id) : []);
   const reorderAllowed = $derived(!searchQuery.trim() && projects.length > 1);
-  const isCustomProjectColor = $derived(
-    !PROJECT_COLOR_PRESETS.some((preset) => preset.id === normalizeProjectColor(newProjectColor))
-  );
 
   async function persistProjectOrder(
     nextOrder: Project[],
@@ -784,228 +736,31 @@
   </div>
 </div>
 
-<!-- Create / Edit Project Modal -->
-<Modal
+<ProjectFormModal
   bind:open={isCreating}
-  title={editingProject ? t('projects.editTitle') : t('projects.createTitle')}
-  size="md"
-  testId="create-project-form"
-  onclose={() => {
+  {editingProject}
+  editingRoutesCount={editingProject ? getProjectRoutes(editingProject.id).length : 0}
+  bind:projectName={newProjectName}
+  bind:projectRootPath={newProjectRootPath}
+  bind:projectIcon={newProjectIcon}
+  bind:projectColor={newProjectColor}
+  {errorMessage}
+  {pickingFolder}
+  {isSubmitting}
+  onpickfolder={() => void pickProjectFolder()}
+  onsave={saveProject}
+  oncancel={() => {
+    isCreating = false;
     editingProject = null;
     errorMessage = null;
   }}
->
-  <div class="flex flex-col gap-3.5">
-    {#if errorMessage}
-      <div
-        role="alert"
-        class="flex items-center gap-2 rounded-[var(--radius-sm)] border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-fg"
-      >
-        <Icon name="alert-triangle" size={14} class="shrink-0" />
-        <span>{errorMessage}</span>
-      </div>
-    {/if}
+/>
 
-    <!-- Live Card Appearance Preview -->
-    <div class="flex flex-col gap-1.5">
-      <span class="text-xs font-medium text-secondary-fg">{t('projects.previewLabel')}</span>
-      <div
-        class="relative overflow-hidden rounded-[var(--radius-md)] border border-border bg-background px-4 py-3"
-      >
-        <div
-          aria-hidden="true"
-          class="pointer-events-none absolute inset-y-0 left-0 w-[3px]"
-          style:background-color={resolveProjectColorCss(newProjectColor)}
-        ></div>
-        <div
-          aria-hidden="true"
-          class="pointer-events-none absolute -bottom-4 right-2 select-none -rotate-12 opacity-[0.12]"
-          style:color={resolveProjectColorCss(newProjectColor)}
-        >
-          <Icon name={newProjectIcon} size={78} strokeWidth={1.2} />
-        </div>
-        <div class="relative z-10 flex flex-col gap-1 pl-1">
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="truncate text-sm font-semibold text-foreground">
-              {newProjectName.trim() || t('projects.namePlaceholder')}
-            </span>
-            <Badge variant="neutral" size="sm">
-              {t('projects.routesCountLabel', {
-                count: editingProject ? getProjectRoutes(editingProject.id).length : 0,
-              })}
-            </Badge>
-          </div>
-          {#if newProjectRootPath.trim()}
-            <span class="truncate font-mono text-[11px] text-muted-fg">
-              {formatPath(newProjectRootPath.trim())}
-            </span>
-          {/if}
-        </div>
-      </div>
-    </div>
-
-    <Input
-      id="proj-name-input"
-      label={t('projects.nameLabel')}
-      placeholder={t('projects.namePlaceholder')}
-      bind:value={newProjectName}
-    />
-    <div class="flex items-end gap-2">
-      <div class="min-w-0 flex-1">
-        <Input
-          id="proj-path-input"
-          mono
-          label={t('projects.pathLabel')}
-          placeholder={t('projects.pathPlaceholder')}
-          bind:value={newProjectRootPath}
-        />
-      </div>
-      <Tooltip text={t('projects.browseFolder')}>
-        <Button
-          variant="secondary"
-          size="md"
-          loading={pickingFolder}
-          ariaLabel={t('projects.browseFolder')}
-          onclick={() => void pickProjectFolder()}
-        >
-          <Icon name="folder" size={14} />
-          <span>{t('projects.browseBtn')}</span>
-        </Button>
-      </Tooltip>
-    </div>
-
-    <!-- Icon Color Picker -->
-    <div class="flex flex-col gap-1.5">
-      <span class="text-xs font-medium text-secondary-fg">{t('projects.iconColorLabel')}</span>
-      <div class="flex flex-wrap items-center gap-2">
-        {#each PROJECT_COLOR_PRESETS as preset (preset.id)}
-          {@const selected = normalizeProjectColor(newProjectColor) === preset.id}
-          <Tooltip text={preset.label}>
-            <button
-              type="button"
-              aria-label={preset.label}
-              aria-pressed={selected}
-              onclick={() => (newProjectColor = preset.id)}
-              class={cn(
-                'flex size-[28px] shrink-0 aspect-square items-center justify-center rounded-full border p-0 transition-all',
-                selected
-                  ? 'border-foreground ring-2 ring-accent/35 ring-offset-1 ring-offset-surface'
-                  : 'border-border-subtle hover:scale-110 hover:border-border-hover'
-              )}
-              style:background-color={preset.cssColor}
-            ></button>
-          </Tooltip>
-        {/each}
-
-        <ColorPickerPopover
-          value={resolveColorInputHex(newProjectColor)}
-          isActive={isCustomProjectColor}
-          label={t('projects.customColorLabel')}
-          onchange={(hex) => {
-            newProjectColor = hex;
-          }}
-        />
-      </div>
-    </div>
-
-    <!-- 28 Curated Icons Picker -->
-    <div class="flex flex-col gap-1.5">
-      <span class="text-xs font-medium text-secondary-fg">{t('projects.iconLabel')}</span>
-      <div
-        class="grid max-h-48 grid-cols-7 gap-1.5 overflow-y-auto rounded-[var(--radius-sm)] border border-border-subtle bg-background/50 p-1.5"
-        role="radiogroup"
-        aria-label={t('projects.iconLabel')}
-      >
-        {#each PROJECT_ICONS as iconItem (iconItem.id)}
-          {@const selected = newProjectIcon === iconItem.id}
-          <Tooltip text={iconItem.label}>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={selected}
-              aria-label={iconItem.label}
-              onclick={() => (newProjectIcon = iconItem.id)}
-              class={cn(
-                'flex h-8.5 w-full items-center justify-center rounded-[var(--radius-sm)] border transition-colors',
-                selected
-                  ? 'border-accent bg-accent-subtle text-foreground'
-                  : 'border-border-subtle bg-background text-muted-fg hover:border-border-hover hover:bg-surface-hover hover:text-foreground'
-              )}
-              style:color={selected ? resolveProjectColorCss(newProjectColor) : undefined}
-            >
-              <Icon name={iconItem.id} size={15} />
-            </button>
-          </Tooltip>
-        {/each}
-      </div>
-    </div>
-  </div>
-
-  {#snippet footer()}
-    <Button
-      variant="secondary"
-      onclick={() => {
-        isCreating = false;
-        editingProject = null;
-        errorMessage = null;
-      }}
-    >
-      {t('projects.cancel')}
-    </Button>
-    <Button variant="primary" onclick={saveProject} disabled={isSubmitting} loading={isSubmitting}>
-      {isSubmitting ? t('common.saving') : t('projects.saveButton')}
-    </Button>
-  {/snippet}
-</Modal>
-
-<!-- Delete Confirmation Modal -->
 {#if projectToDelete}
-  <Modal
-    title={t('projects.deleteConfirmTitle')}
-    open={true}
-    onclose={cancelDeleteProject}
-    size="sm"
-  >
-    <div class="flex flex-col gap-3">
-      <p class="m-0 text-[13px] leading-relaxed text-secondary-fg">
-        {t('projects.deleteConfirmDesc', { name: projectToDelete.name })}
-      </p>
-
-      {#if routesToDelete.length > 0}
-        <div
-          role="alert"
-          class="flex items-start gap-2.5 rounded-[var(--radius-md)] border border-warning-border bg-warning-bg px-3.5 py-2.5 text-xs leading-relaxed text-warning-fg"
-        >
-          <Icon name="alert-triangle" size={15} class="mt-0.5 shrink-0" />
-          <div class="flex min-w-0 flex-1 flex-col gap-1.5">
-            <span>
-              {t('projects.deleteConfirmRoutesWarning', { count: routesToDelete.length })}
-            </span>
-            <div class="flex flex-wrap items-center gap-1">
-              {#each routesToDelete.slice(0, 5) as route (route.id)}
-                <code
-                  class="rounded-[var(--radius-xs)] border border-warning-border/60 bg-background/70 px-1.5 py-0.5 font-mono text-[11px] text-foreground"
-                >
-                  {route.domain}
-                </code>
-              {/each}
-              {#if routesToDelete.length > 5}
-                <span class="text-[11px] font-medium">
-                  {t('projects.deleteConfirmRoutesMore', { count: routesToDelete.length - 5 })}
-                </span>
-              {/if}
-            </div>
-          </div>
-        </div>
-      {/if}
-    </div>
-    {#snippet footer()}
-      <Button variant="secondary" onclick={cancelDeleteProject}>
-        {t('projects.cancel')}
-      </Button>
-      <Button variant="danger" onclick={confirmDeleteProject}>
-        {t('projects.deleteConfirmAction')}
-      </Button>
-    {/snippet}
-  </Modal>
+  <ProjectDeleteModal
+    project={projectToDelete}
+    {routesToDelete}
+    oncancel={cancelDeleteProject}
+    onconfirm={confirmDeleteProject}
+  />
 {/if}

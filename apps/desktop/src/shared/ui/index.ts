@@ -9,6 +9,7 @@ export { default as RadioGroup } from './RadioGroup.svelte';
 export { default as Collapsible } from './Collapsible.svelte';
 export { default as StatusIndicator } from './StatusIndicator.svelte';
 export { default as Modal } from './Modal.svelte';
+export { default as ConfirmModal } from './ConfirmModal.svelte';
 export { default as ToastContainer } from './ToastContainer.svelte';
 export { default as EmptyState } from './EmptyState.svelte';
 export { default as CodeHighlight } from './CodeHighlight.svelte';
