@@ -20,7 +20,10 @@ const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 fn read_utf8_nofollow(path: &Path) -> InstallerResult<String> {
     ensure_no_reparse_points(path)?;
     let meta = fs::symlink_metadata(path).map_err(|e| {
-        InstallerError::io(format!("Failed inspecting hosts file '{}': {e}", path.display()))
+        InstallerError::io(format!(
+            "Failed inspecting hosts file '{}': {e}",
+            path.display()
+        ))
     })?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err(InstallerError::validation(format!(
@@ -33,11 +36,17 @@ fn read_utf8_nofollow(path: &Path) -> InstallerResult<String> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
         .map_err(|e| {
-            InstallerError::io(format!("Failed opening hosts file '{}': {e}", path.display()))
+            InstallerError::io(format!(
+                "Failed opening hosts file '{}': {e}",
+                path.display()
+            ))
         })?;
     let mut raw = String::new();
     file.read_to_string(&mut raw).map_err(|e| {
-        InstallerError::io(format!("Failed reading hosts file '{}': {e}", path.display()))
+        InstallerError::io(format!(
+            "Failed reading hosts file '{}': {e}",
+            path.display()
+        ))
     })?;
     Ok(raw)
 }
@@ -200,7 +209,11 @@ fn replace_file_bytes(path: &Path, bytes: &[u8]) -> InstallerResult<()> {
 
     let target_w: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let repl_w: Vec<u16> = tmp_path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let bak_w: Vec<u16> = backup_path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let bak_w: Vec<u16> = backup_path
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
 
     // SAFETY: All three paths are valid NUL-terminated UTF-16 paths to verified regular files.
     let ok = unsafe {
