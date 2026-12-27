@@ -50,7 +50,7 @@ describe('Installer Localization & Wizard Invariants', () => {
     expect(plan.removeBundledCaddy).toBe(false);
     expect(plan.removeFirewallRules).toBe(false);
     expect(plan.revokeLocalCa).toBe(false);
-    expect(plan.removeManagedHostsEntries).toBe(true);
+    expect(plan.removeManagedHostsEntries).toBe(false);
 
     expect(canSubmitUninstall(false, false)).toBe(true);
     expect(canSubmitUninstall(true, false)).toBe(false);
