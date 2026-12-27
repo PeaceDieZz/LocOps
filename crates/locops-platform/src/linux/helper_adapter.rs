@@ -287,9 +287,7 @@ impl PrivilegedHelperPort for LinuxPrivilegedHelperAdapter {
                         None,
                         Some(serde_json::to_value(outcome).unwrap_or_default()),
                     ),
-                    Err(err) => {
-                        PrivilegedResponse::failure(request.id, map_hosts_app_error(err))
-                    }
+                    Err(err) => PrivilegedResponse::failure(request.id, map_hosts_app_error(err)),
                 }
             }
             PrivilegedOperation::HostsEntryRemove { domain } => {
@@ -299,9 +297,7 @@ impl PrivilegedHelperPort for LinuxPrivilegedHelperAdapter {
                         None,
                         Some(serde_json::to_value(outcome).unwrap_or_default()),
                     ),
-                    Err(err) => {
-                        PrivilegedResponse::failure(request.id, map_hosts_app_error(err))
-                    }
+                    Err(err) => PrivilegedResponse::failure(request.id, map_hosts_app_error(err)),
                 }
             }
         };

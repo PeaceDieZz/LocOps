@@ -132,7 +132,11 @@ impl ManagedHostsManager {
         self.apply_direct(&normalized, false)
     }
 
-    fn apply_direct(&self, normalized_domain: &str, is_upsert: bool) -> Result<HostsMutationOutcome, AppError> {
+    fn apply_direct(
+        &self,
+        normalized_domain: &str,
+        is_upsert: bool,
+    ) -> Result<HostsMutationOutcome, AppError> {
         validate_no_symlink_or_reparse(&self.path)?;
         let (existed_before, original) = self.read_existing_text()?;
 
@@ -392,7 +396,11 @@ fn write_hosts_preserving_acls(
     validate_no_symlink_or_reparse(parent)?;
 
     let unique = uuid::Uuid::new_v4();
-    let tmp_path = parent.join(format!(".locops-hosts-{}.{}.tmp", std::process::id(), unique));
+    let tmp_path = parent.join(format!(
+        ".locops-hosts-{}.{}.tmp",
+        std::process::id(),
+        unique
+    ));
 
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);

@@ -669,7 +669,12 @@ pub fn plan_hosts_remove(
         chunks.push(strip_trailing_cr_preserving_chunk(*line, default_eol));
     }
 
-    let new_content = rebuild_hosts_content(has_bom, &chunks, default_eol, ends_with_nl || !remaining.is_empty());
+    let new_content = rebuild_hosts_content(
+        has_bom,
+        &chunks,
+        default_eol,
+        ends_with_nl || !remaining.is_empty(),
+    );
     Ok((
         Some(new_content),
         HostsMutationStatus::Removed,

@@ -113,7 +113,7 @@ impl HostsFilePort for NativeHostsFileReader {
             // Strip trailing comments starting with '#'
             let content = match line.find('#') {
                 Some(comment_idx) => &line[..comment_idx],
-                None => &line[..],
+                None => line,
             };
 
             let mut tokens = content.split_whitespace();

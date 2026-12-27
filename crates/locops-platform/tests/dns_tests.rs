@@ -156,7 +156,8 @@ fn test_managed_hosts_manager_upsert_conflicts_crlf_and_remove() {
 
     let dir = tempdir().expect("create tempdir");
     let hosts_path = dir.path().join("hosts");
-    let initial = "# User header\r\n127.0.0.1 existing-loopback.local\r\n192.168.1.44 nas.lan # Keep me\r\n";
+    let initial =
+        "# User header\r\n127.0.0.1 existing-loopback.local\r\n192.168.1.44 nas.lan # Keep me\r\n";
     std::fs::write(&hosts_path, initial).expect("seed hosts");
 
     let manager = ManagedHostsManager::with_path(hosts_path.clone());
@@ -166,7 +167,10 @@ fn test_managed_hosts_manager_upsert_conflicts_crlf_and_remove() {
     let loop_res = manager
         .upsert_entry("existing-loopback.local")
         .expect("external loopback no-op");
-    assert_eq!(loop_res.status, HostsMutationStatus::AlreadyExistsExternalLoopback);
+    assert_eq!(
+        loop_res.status,
+        HostsMutationStatus::AlreadyExistsExternalLoopback
+    );
     assert_eq!(loop_res.managed_count, 0);
 
     // 2. External non-loopback fails closed with ConflictExternalIp
@@ -188,20 +192,30 @@ fn test_managed_hosts_manager_upsert_conflicts_crlf_and_remove() {
     assert_eq!(add_dup.status, HostsMutationStatus::AlreadyManaged);
     assert_eq!(add_dup.managed_count, 1);
 
-    let add2 = manager.upsert_entry("api.internal").expect("upsert api.internal");
+    let add2 = manager
+        .upsert_entry("api.internal")
+        .expect("upsert api.internal");
     assert_eq!(add2.status, HostsMutationStatus::Added);
     assert_eq!(add2.managed_count, 2);
 
     let content_after_add = std::fs::read_to_string(&hosts_path).expect("read after add");
-    assert!(content_after_add.contains("# User header\r\n127.0.0.1 existing-loopback.local\r\n192.168.1.44 nas.lan # Keep me\r\n"));
+    assert!(content_after_add.contains(
+        "# User header\r\n127.0.0.1 existing-loopback.local\r\n192.168.1.44 nas.lan # Keep me\r\n"
+    ));
     assert!(content_after_add.contains(MANAGED_HOSTS_START_MARKER));
     assert!(content_after_add.contains(MANAGED_HOSTS_END_MARKER));
 
     // Reader marks managed vs external entries accurately
     let all_entries = reader.read_all_entries().expect("read entries");
-    let app_entry = all_entries.iter().find(|e| e.hostname == "app.test").unwrap();
+    let app_entry = all_entries
+        .iter()
+        .find(|e| e.hostname == "app.test")
+        .unwrap();
     assert!(app_entry.is_locops_managed);
-    let nas_entry = all_entries.iter().find(|e| e.hostname == "nas.lan").unwrap();
+    let nas_entry = all_entries
+        .iter()
+        .find(|e| e.hostname == "nas.lan")
+        .unwrap();
     assert!(!nas_entry.is_locops_managed);
 
     // 4. Remove one leaves block intact, remove last removes block cleanly
@@ -226,7 +240,12 @@ fn test_managed_hosts_manager_rejects_public_and_localhost_domains() {
     let dir = tempdir().expect("create tempdir");
     let manager = ManagedHostsManager::with_path(dir.path().join("hosts"));
 
-    for blocked in ["example.com", "sub.webdevs.fun", "app.localhost", "127.0.0.1"] {
+    for blocked in [
+        "example.com",
+        "sub.webdevs.fun",
+        "app.localhost",
+        "127.0.0.1",
+    ] {
         assert!(
             manager.upsert_entry(blocked).is_err(),
             "expected '{blocked}' to be rejected for managed hosts"

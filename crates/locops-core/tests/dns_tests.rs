@@ -220,10 +220,7 @@ fn test_validate_managed_hosts_domain_allowlists_local_tlds_only() {
         validate_managed_hosts_domain("svc.internal").unwrap(),
         "svc.internal"
     );
-    assert_eq!(
-        validate_managed_hosts_domain("nas.lan").unwrap(),
-        "nas.lan"
-    );
+    assert_eq!(validate_managed_hosts_domain("nas.lan").unwrap(), "nas.lan");
     assert_eq!(
         validate_managed_hosts_domain("router.home.arpa").unwrap(),
         "router.home.arpa"

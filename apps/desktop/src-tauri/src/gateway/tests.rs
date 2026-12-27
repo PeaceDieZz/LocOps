@@ -1,7 +1,11 @@
 use super::*;
 use locops_core::application::in_memory::InMemoryPrivilegedHelperAdapter;
-use locops_core::domain::{DomainName, ProjectId, TlsMode, UpstreamTarget};
-use locops_gateway::InMemoryGatewayProvider;
+use locops_core::domain::{
+    CaddyConfigSourceFormat, DomainName, ProjectId, Route, ServiceAction, TlsMode, UpstreamTarget,
+};
+use locops_core::ports::RouteRepositoryPort;
+use locops_gateway::{CaddyGatewayProvider, InMemoryGatewayProvider};
+use locops_storage::SqliteStorage;
 
 #[test]
 fn test_caddy_config_handlers() {
