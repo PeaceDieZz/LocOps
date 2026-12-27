@@ -4,6 +4,13 @@
 
 All user-facing changes starting from the initial public release are documented here.
 
+## [0.8.7]
+
+### Features & Improvements
+- **Real WebSocket proxy control:** disabling the **WebSocket Support** toggle on a route now actively blocks `Connection: Upgrade` / `Upgrade: websocket` handshake requests with HTTP `403` at the Caddy layer (replacing the previous passive toggle state).
+- **Optional automatic `hosts` entries for local TLDs:** creating/editing a route or inspecting DNS for local domains (`.local`, `.test`, `.internal`, `.lan`, `.home.arpa`) now offers optional 1-click insertion and removal inside an isolated LocOps marker block (`hosts`) while preserving all external lines, NTFS ACLs, and conflicting non-loopback entries. Deleting a route or uninstalling LocOps also offers automatic cleanup of LocOps-managed `hosts` entries.
+- **Localization & UI polish:** localized remaining interface units and accessibility labels (`EN / RU`) across the desktop app and installer, and made English (`README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`) the default repository documentation alongside `.ru.md` translations.
+
 ## [0.8.6]
 
 ### Security & Reliability
