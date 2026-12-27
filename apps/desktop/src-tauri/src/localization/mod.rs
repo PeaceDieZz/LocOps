@@ -3,10 +3,14 @@
 //! Provides validation, secure file parsing, on-demand catalog discovery,
 //! and template generation for user-provided JSON locale packs (ADR-0007).
 
+pub mod commands;
 pub mod pack;
 pub mod scanner;
 pub mod template;
 pub mod validator;
+
+#[cfg(not(test))]
+pub use commands::*;
 
 pub use pack::{LocaleCatalog, LocaleDiagnostic, LocaleMetadata, LocalePack, LocaleSummary};
 pub use scanner::{read_locale_pack, scan_locale_catalog, BUILTIN_LOCALES};
