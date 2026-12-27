@@ -181,6 +181,43 @@ fn test_generator_custom_cert_and_disabled_tls() {
     assert!(!rendered.contains("/old/cert.pem"));
     assert!(rendered.contains("encode gzip"));
     assert!(rendered.contains("http://plain.local {"));
+    assert!(!rendered.contains("@locops_block_ws"));
+}
+
+#[test]
+fn test_websocket_support_false_emits_block_and_roundtrips_cleanly() {
+    let generator = CaddyConfigGenerator::new();
+    let parser = CaddyConfigParser::new();
+
+    let mut ws_blocked = Route::new(
+        ProjectId::new(),
+        DomainName::parse("nows.localhost").unwrap(),
+        UpstreamTarget::parse("127.0.0.1:4100").unwrap(),
+        TlsMode::InternalCa,
+        1000,
+    )
+    .with_options(false, Vec::new());
+    ws_blocked.status = RouteStatus::Active;
+
+    let rendered = generator.generate_caddyfile(&[ws_blocked], &[]);
+    assert!(rendered.contains("@locops_block_ws {"));
+    assert!(rendered.contains("header Connection *Upgrade*"));
+    assert!(rendered.contains("header Upgrade websocket"));
+    assert!(rendered.contains("respond @locops_block_ws 403"));
+    assert!(rendered.contains("reverse_proxy 127.0.0.1:4100"));
+
+    let (parsed_routes, preserved, diagnostics) = parser.parse_caddyfile(&rendered);
+    assert!(
+        diagnostics.is_empty(),
+        "unexpected diagnostics: {diagnostics:?}"
+    );
+    assert!(
+        preserved.is_empty(),
+        "websocket block must not leak into preserved_directives: {preserved:?}"
+    );
+    assert_eq!(parsed_routes.len(), 1);
+    assert_eq!(parsed_routes[0].domain.as_str(), "nows.localhost");
+    assert!(!parsed_routes[0].websocket_support);
 }
 
 #[derive(Debug)]

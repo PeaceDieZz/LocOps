@@ -71,9 +71,11 @@ impl CaddyConfigParser {
         let mut current_upstream: Option<String> = None;
         let mut current_tls_mode: TlsMode = TlsMode::Auto;
         let mut current_headers: Vec<HeaderRule> = Vec::new();
+        let mut current_websocket_support = true;
         let mut in_block = false;
         let mut block_depth: usize = 0;
         let mut reverse_proxy_depth: Option<usize> = None;
+        let mut ws_block_depth: Option<usize> = None;
         let mut is_global_block = false;
 
         for (line_idx, raw_line) in content.lines().enumerate() {
@@ -113,8 +115,10 @@ impl CaddyConfigParser {
                         current_upstream = None;
                         current_tls_mode = TlsMode::Auto;
                         current_headers.clear();
+                        current_websocket_support = true;
                     }
                     reverse_proxy_depth = None;
+                    ws_block_depth = None;
                 } else if trimmed.contains("reverse_proxy") {
                     // One-line syntax: domain.com reverse_proxy 127.0.0.1:3000
                     let tokens: Vec<&str> = trimmed.split_whitespace().collect();
@@ -152,10 +156,11 @@ impl CaddyConfigParser {
                     if !is_global_block {
                         if let Some(ref upstream) = current_upstream {
                             for domain in &current_domains {
-                                self.push_route_with_headers(
+                                self.push_route_with_options(
                                     domain,
                                     upstream,
                                     current_tls_mode,
+                                    current_websocket_support,
                                     current_headers.clone(),
                                     line_number,
                                     &mut routes,
@@ -178,14 +183,23 @@ impl CaddyConfigParser {
                     in_block = false;
                     is_global_block = false;
                     reverse_proxy_depth = None;
+                    ws_block_depth = None;
                     current_domains.clear();
                     current_upstream = None;
                     current_headers.clear();
+                    current_websocket_support = true;
                     continue;
                 }
 
                 if is_global_block {
                     preserved_directives.push(format!("@global: {trimmed}"));
+                    continue;
+                }
+
+                if let Some(ws_depth) = ws_block_depth {
+                    if block_depth < ws_depth {
+                        ws_block_depth = None;
+                    }
                     continue;
                 }
 
@@ -225,7 +239,15 @@ impl CaddyConfigParser {
                 }
 
                 // Parse site block directives
-                if trimmed.starts_with("reverse_proxy") {
+                if trimmed.starts_with("@locops_block_ws")
+                    && open_braces > close_braces
+                    && block_depth >= 2
+                {
+                    ws_block_depth = Some(block_depth);
+                    current_websocket_support = false;
+                } else if trimmed == "respond @locops_block_ws 403" {
+                    current_websocket_support = false;
+                } else if trimmed.starts_with("reverse_proxy") {
                     let tokens = tokenize_caddyfile_words(trimmed);
                     if tokens.len() >= 2 {
                         let target = tokens[1].trim_end_matches('{').trim();
@@ -534,6 +556,30 @@ impl CaddyConfigParser {
         routes: &mut Vec<Route>,
         diagnostics: &mut Vec<ConfigDiagnostic>,
     ) {
+        self.push_route_with_options(
+            domain_raw,
+            upstream_raw,
+            tls_mode,
+            true,
+            custom_headers,
+            line,
+            routes,
+            diagnostics,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_route_with_options(
+        &self,
+        domain_raw: &str,
+        upstream_raw: &str,
+        tls_mode: TlsMode,
+        websocket_support: bool,
+        custom_headers: Vec<HeaderRule>,
+        line: u32,
+        routes: &mut Vec<Route>,
+        diagnostics: &mut Vec<ConfigDiagnostic>,
+    ) {
         let clean_domain = domain_raw
             .trim()
             .trim_start_matches("http://")
@@ -591,7 +637,7 @@ impl CaddyConfigParser {
             tls_mode,
             current_epoch_s(),
         )
-        .with_options(true, custom_headers);
+        .with_options(websocket_support, custom_headers);
         new_route.status = RouteStatus::Active;
         routes.push(new_route);
     }

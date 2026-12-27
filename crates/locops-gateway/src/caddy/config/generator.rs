@@ -153,6 +153,13 @@ impl CaddyConfigGenerator {
                 .collect();
 
             out.push_str(&format!("{domain_str} {{\n"));
+            if !route.websocket_support {
+                out.push_str("    @locops_block_ws {\n");
+                out.push_str("        header Connection *Upgrade*\n");
+                out.push_str("        header Upgrade websocket\n");
+                out.push_str("    }\n");
+                out.push_str("    respond @locops_block_ws 403\n");
+            }
             if safe_headers.is_empty() {
                 out.push_str(&format!("    reverse_proxy {upstream_addr}\n"));
             } else {

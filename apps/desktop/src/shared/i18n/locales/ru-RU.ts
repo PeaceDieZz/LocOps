@@ -848,7 +848,8 @@ export const ruRU: Record<string, string> = {
   'routes.tlsCustomAutoMatchHint':
     'Сертификат подбирается автоматически по доменному имени (CN или SAN) из раздела Шлюз → Сертификаты.',
   'routes.tlsDisabledOption': 'Disabled (HTTP, без шифрования)',
-  'routes.websocketCaption': 'Проксировать Connection: Upgrade & HMR',
+  'routes.websocketCaption':
+    'Разрешить WebSocket-соединения (при выключении отклоняются с кодом HTTP 403)',
   'routes.headersSubtitle': 'Настройте добавление или изменение заголовков запросов и ответов',
   'routes.headerDirectionRequest': 'Запрос (header_up)',
   'routes.headerDirectionResponse': 'Ответ (header_down)',

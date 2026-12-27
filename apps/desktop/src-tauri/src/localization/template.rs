@@ -755,7 +755,7 @@ pub const CANONICAL_MESSAGES: &[(&str, &str)] = &[
     ("routes.tlsCustomAvailableCerts", "Available certificates: {list}"),
     ("routes.tlsCustomAutoMatchHint", "Certificates are matched automatically by domain name (CN or SAN) from Gateway → Certificates."),
     ("routes.tlsDisabledOption", "Disabled (HTTP, unencrypted)"),
-    ("routes.websocketCaption", "Proxy Connection: Upgrade & HMR"),
+    ("routes.websocketCaption", "Allow WebSocket upgrades (when off, WS upgrades are rejected with HTTP 403)"),
     ("routes.headersSubtitle", "Configure request and response header overrides"),
     ("routes.headerDirectionRequest", "Request (header_up)"),
     ("routes.headerDirectionResponse", "Response (header_down)"),

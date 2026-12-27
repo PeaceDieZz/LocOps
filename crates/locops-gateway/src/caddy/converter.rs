@@ -2179,4 +2179,35 @@ mod tests {
             "unexpected depth error: {deep_err}"
         );
     }
+
+    #[test]
+    fn caddyfile_to_json_converts_websocket_block_matcher_and_403_response() {
+        let cf = r#"
+nows.localhost {
+    @locops_block_ws {
+        header Connection *Upgrade*
+        header Upgrade websocket
+    }
+    respond @locops_block_ws 403
+    reverse_proxy 127.0.0.1:4100
+    tls internal
+}
+"#;
+        let (converted, warnings, has_lossy) =
+            convert_caddyfile_to_json_offline(cf).expect("conversion should succeed");
+        assert!(!has_lossy, "warnings: {warnings:?}");
+        let parsed: Value = serde_json::from_str(&converted).unwrap();
+        let servers = parsed["apps"]["http"]["servers"].as_object().unwrap();
+        let routes = servers.values().next().unwrap()["routes"]
+            .as_array()
+            .unwrap();
+        let subroutes = routes[0]["handle"][0]["routes"].as_array().unwrap();
+        assert_eq!(
+            subroutes[0]["match"][0]["header"]["Upgrade"][0],
+            serde_json::json!("websocket")
+        );
+        assert_eq!(subroutes[0]["handle"][0]["handler"], "static_response");
+        assert_eq!(subroutes[0]["handle"][0]["status_code"], 403);
+        assert_eq!(subroutes[1]["handle"][0]["handler"], "reverse_proxy");
+    }
 }
