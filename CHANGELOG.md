@@ -1,39 +1,39 @@
-# История изменений
+# Changelog
 
-**Русский** · [English](CHANGELOG.en.md)
+**English** · [Русский](CHANGELOG.ru.md)
 
-Все заметные для пользователей изменения, начиная с первого опубликованного релиза.
+All user-facing changes starting from the initial public release are documented here.
 
 ## [0.8.6]
 
-### Безопасность и надёжность
-- **Усиленная защита привилегированных операций и секретов:** ужесточена валидация команд системного помощника, улучшена изоляция секретов резервных копий и правил брандмауэра Windows.
-- **Исправлен первый запуск Portable-версии на Windows:** устранена ошибка памяти при первичной регистрации ярлыка уведомлений, из-за которой приложение могло не запуститься с первой попытки.
+### Security & Reliability
+- **Hardened privileged operations & secret handling:** stricter validation inside the Windows privileged helper, safer secret isolation during backup/restore, and hardened firewall rule handling.
+- **Fixed Portable first-launch crash on Windows:** resolved a memory corruption issue when registering the desktop notification Start Menu shortcut on initial launch.
 
-### Улучшения и исправления
-- **Корректное отображение TLS-сертификатов:** активные сертификаты Caddy теперь обнаруживаются в обеих редакциях (установленная служба и Portable), а локальные 12-часовые сертификаты показывают оставшиеся часы (например, `11 ч` или `< 1 ч`) вместо ошибочного статуса «Истёк».
-- **Быстрый запуск и сниженное потребление памяти:** экраны приложения загружаются по мере необходимости, а большие журналы Caddy читаются с конца ограниченными блоками.
-- **Плавное открытие меню в системном трее:** предзагрузка окна и ожидание шрифтов убирают скачок текста при первом нажатии правой кнопкой мыши.
-- **Локализация импорта резервных копий:** конфликты слияния и уровни важности предупреждений теперь отображаются на выбранном языке интерфейса.
-- **Надёжность автообновления на Windows:** исправлена проверка имени временного файла установщика при повышении прав (UAC), а также добавлено логирование и отображение ошибок тихого обновления.
+### Improvements & Fixes
+- **Accurate TLS certificate discovery & validity:** live Caddy leaf certificates are now discovered reliably in both Windows Service and Portable modes, and short-lived 12-hour local certificates display remaining hours cleanly (e.g. `11h` or `< 1h`) instead of showing "Expired".
+- **Faster startup & lower memory usage:** secondary screens load on demand and large Caddy log files are tailed efficiently without loading entire files into memory.
+- **Smooth system tray popup opening:** pre-warming the tray menu and waiting for local fonts eliminates the first-open text jump.
+- **Localized backup import preview:** merge conflicts and warning severity badges now respect the active UI language.
+- **More reliable Windows auto-updates:** fixed elevation target validation for updater-downloaded installer executables and added logging and error reporting for unattended updates.
 
 ## [0.8.5]
 
-### Улучшения и исправления
-- **DNS-диагностика при включённом VPN / TUN:** если системный DNS или UDP-запрос возвращает виртуальный адрес Fake-IP (`198.18.x.x`), LocOps автоматически уточняет реальные внешние A/AAAA/CNAME-записи публичного домена через защищённый DoH (DNS-over-HTTPS) и выводит спокойное уведомление вместо ложной ошибки.
-- **Корректный статус публичных доменов:** рабочие внешние домены (например, `app.example.com`) теперь отображаются со здоровым зелёным статусом в списке маршрутов и окне DNS-диагностики без ложных предупреждений о необходимости записи в файле `hosts`.
-- **Фоновая автопроверка DNS в «Маршрутах»:** при открытии раздела «Маршруты», а также после создания или изменения маршрута LocOps автоматически обновляет статус DNS активных маршрутов в фоне, плюс добавлена кнопка «Проверить DNS» для ручного обновления списка.
-- **Уточнение статуса в полной диагностике сети:** если соединение прервалось на этапе TLS-рукопожатия, этап HTTP теперь прямо сообщает о пропуске из-за сбоя TLS, а не о недоступности шлюза.
+### Improvements & Fixes
+- **DNS diagnostics under VPN TUN Fake-IP:** when the OS or UDP resolver returns a virtual Fake-IP (`198.18.0.0/15`), LocOps automatically verifies the domain's real public A/AAAA/CNAME records over encrypted DNS-over-HTTPS (DoH) and notes the TUN interception cleanly.
+- **Accurate status for public domains:** healthy public FQDNs now report green/healthy status in the Routes list and DNS Diagnostics modal without misleading `hosts` file warnings.
+- **Automatic background DNS checks in Routes:** active routes are checked automatically in the background when opening Routes or saving a route, alongside a manual **Check DNS** refresh button.
+- **Clearer Network Diagnostics HTTP stage summary:** when TLS handshake fails, the skipped HTTP stage now accurately reports that it was skipped due to the TLS handshake failure rather than claiming the gateway listener is unreachable.
 
 ## [0.8.4]
 
-Первый публичный выпуск **LocOps** для Windows 10/11 (x64).
+Initial public release of **LocOps** for Windows 10/11 (x64).
 
-### Основные возможности
-- **Проекты и обратный прокси Caddy:** группировка сервисов по проектам, привязка доменов к локальным портам с проверкой их доступности, поддержка WebSocket и своих HTTP-заголовков, импорт и конвертация `Caddyfile ↔ JSON`, а также история конфигураций с наглядным сравнением (Diff) и откатом в 1 клик.
-- **HTTPS и сертификаты:** автоматический локальный HTTPS с установкой и отзывом доверия корневому сертификату в Windows в 1 клик, поддержка Let's Encrypt для публичных доменов и импорт собственных сертификатов.
-- **Порты и брандмауэр Windows:** управление портами `80`/`443` и кастомными правилами, переключение «Разрешить / Блокировать», выбор сетевых профилей Windows и списков разрешённых IP/подсетей.
-- **Docker (только просмотр):** обнаружение запущенных контейнеров с опубликованными портами и быстрое создание маршрута в 1 клик.
-- **Диагностика сети:** пошаговая проверка всей цепочки подключения от DNS до локального сервиса и экспорт отчёта без секретов.
-- **Резервные копии:** экспорт и импорт конфигурации с предпросмотром изменений, опциональным шифрованием секретов паролем и автоматическим откатом при ошибке.
-- **Установка и оформление:** установщик и портативная версия для Windows с сохранением данных при обновлении и гибким удалением, встроенный Caddy (`v2.11.9`) со службой Windows, 21 тема оформления (`LocOps Dark` по умолчанию), интерфейсы `RU / EN` и работа в системном трее.
+### Highlights
+- **Projects & Caddy Reverse Proxy:** organize services into projects, bind domains to local ports with pre-apply reachability checks, configure WebSocket and custom HTTP headers, import and convert `Caddyfile ↔ JSON`, and roll back changes anytime using configuration history with visual diffs.
+- **HTTPS & Certificates:** automatic local HTTPS with 1-click Windows Root CA trust/untrust, Let's Encrypt ACME support for public domains, and custom PEM certificate import.
+- **Ports & Windows Firewall:** manage ports `80`/`443` and custom inbound rules with instant Allow/Block switching, Windows network profile selection, and IP/CIDR allowlists.
+- **Docker Discovery (Read-Only):** discover running containers with published ports and create matching routes in 1 click.
+- **Network Diagnostics:** step-by-step checks from DNS through to the local backend, with redacted diagnostic report export.
+- **Backup & Restore:** export and import configurations with diff preview, optional passphrase encryption for secrets, and automatic rollback on failure.
+- **Installer & Customization:** Windows desktop installer and portable edition that preserve user data across updates and support selective uninstall, bundled Caddy (`v2.11.9`) with Windows service support, 21 built-in themes (`LocOps Dark` by default), `EN / RU` UI, and system tray integration.

@@ -147,8 +147,8 @@ flowchart LR
 - [Руководство пользователя](docs/user/USER_GUIDE.md) ([English](docs/user/USER_GUIDE.en.md))
 - [Руководство по установке, обновлению и удалению](docs/user/INSTALLATION.md) ([English](docs/user/INSTALLATION.en.md))
 - [Известные ограничения](docs/user/KNOWN_LIMITATIONS.md) ([English](docs/user/KNOWN_LIMITATIONS.en.md))
-- [История изменений](CHANGELOG.md) ([English](CHANGELOG.en.md))
-- [Политика безопасности](SECURITY.md) ([English](SECURITY.en.md))
+- [История изменений](CHANGELOG.ru.md) ([English](CHANGELOG.md))
+- [Политика безопасности](SECURITY.ru.md) ([English](SECURITY.md))
 
 <details>
 <summary><strong>Где LocOps хранит данные (сохраняются при обновлении)</strong></summary>
@@ -183,7 +183,7 @@ powershell -ExecutionPolicy Bypass -File tools/scripts/check-all.ps1
 powershell -ExecutionPolicy Bypass -File tools/scripts/package-windows.ps1
 ```
 
-Правила участия в разработке: [`CONTRIBUTING.md`](CONTRIBUTING.md) ([English](CONTRIBUTING.en.md)).
+Правила участия в разработке: [`CONTRIBUTING.ru.md`](CONTRIBUTING.ru.md) ([English](CONTRIBUTING.md)).
 
 </details>
 

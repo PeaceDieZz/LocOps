@@ -147,8 +147,8 @@ flowchart LR
 - [User Guide](docs/user/USER_GUIDE.en.md) ([Русский](docs/user/USER_GUIDE.md))
 - [Installation, Upgrade & Uninstall Guide](docs/user/INSTALLATION.en.md) ([Русский](docs/user/INSTALLATION.md))
 - [Known Limitations](docs/user/KNOWN_LIMITATIONS.en.md) ([Русский](docs/user/KNOWN_LIMITATIONS.md))
-- [Changelog](CHANGELOG.en.md) ([Русский](CHANGELOG.md))
-- [Security Policy](SECURITY.en.md) ([Русский](SECURITY.md))
+- [Changelog](CHANGELOG.md) ([Русский](CHANGELOG.ru.md))
+- [Security Policy](SECURITY.md) ([Русский](SECURITY.ru.md))
 
 <details>
 <summary><strong>Where LocOps stores data (preserved across upgrades)</strong></summary>
@@ -183,7 +183,7 @@ powershell -ExecutionPolicy Bypass -File tools/scripts/check-all.ps1
 powershell -ExecutionPolicy Bypass -File tools/scripts/package-windows.ps1
 ```
 
-Contributor guide: [`CONTRIBUTING.en.md`](CONTRIBUTING.en.md) ([Русский](CONTRIBUTING.md)).
+Contributor guide: [`CONTRIBUTING.md`](CONTRIBUTING.md) ([Русский](CONTRIBUTING.ru.md)).
 
 </details>
 
