@@ -6,9 +6,10 @@
     steps: StepperItem[];
     currentStepId: string;
     allCompleted?: boolean;
+    ariaLabel?: string;
   }
 
-  let { steps, currentStepId, allCompleted = false }: Props = $props();
+  let { steps, currentStepId, allCompleted = false, ariaLabel = 'Progress' }: Props = $props();
 
   const currentIndex = $derived.by(() => {
     const idx = steps.findIndex((s) => s.id === currentStepId);
@@ -17,7 +18,7 @@
 </script>
 
 <nav
-  aria-label="Progress"
+  aria-label={ariaLabel}
   class="flex shrink-0 items-center justify-between gap-2 border-b border-border-subtle/70 bg-canvas/55 px-5 py-2.5"
 >
   {#each steps as item, idx (item.id)}

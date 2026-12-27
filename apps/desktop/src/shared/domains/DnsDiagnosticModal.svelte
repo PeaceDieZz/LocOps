@@ -169,7 +169,8 @@
           <code
             class="rounded-[var(--radius-xs)] border border-border-subtle bg-background px-2 py-0.5 font-mono text-xs text-secondary-fg"
           >
-            {t('dns.dnsLatencyLabel')}: {diagnostic.latency_ms} ms
+            {t('dns.dnsLatencyLabel')}: {diagnostic.latency_ms}
+            {t('common.ms')}
           </code>
         {/if}
       </div>
@@ -242,7 +243,7 @@
                   <Badge variant="success" size="sm" dot>
                     {t('dns.targetReachable')}
                     {#if probe.target_latency_ms !== null && probe.target_latency_ms !== undefined}
-                      ({probe.target_latency_ms} ms)
+                      ({probe.target_latency_ms} {t('common.ms')})
                     {/if}
                   </Badge>
                 {:else}

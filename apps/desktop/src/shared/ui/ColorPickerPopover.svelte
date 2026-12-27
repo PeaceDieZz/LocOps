@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Popover } from 'bits-ui';
+  import { t } from '../i18n/localizationService.svelte';
   import { cn } from './utils';
 
   interface Props {
@@ -245,7 +246,7 @@
             min="0"
             max="359"
             value={hue}
-            aria-label="Hue"
+            aria-label={t('projects.colorHueLabel')}
             oninput={(e) => commitHsv(Number(e.currentTarget.value), sat, val)}
             class="h-2.5 w-full cursor-pointer appearance-none rounded-full border border-border-subtle outline-none"
             style="background: linear-gradient(to right, #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000);"

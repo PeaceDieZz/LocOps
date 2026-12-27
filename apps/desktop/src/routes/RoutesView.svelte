@@ -288,7 +288,7 @@
       if (res.is_reachable) {
         notificationService.success(
           t('routes.probeTitleSuccess'),
-          `${route.target.host}:${route.target.port} (${res.latency_ms ?? 0} ms)`
+          `${route.target.host}:${route.target.port} (${res.latency_ms ?? 0} ${t('common.ms')})`
         );
       } else {
         notificationService.warning(t('routes.probeTitleFail'), formatProbeMessage(res));

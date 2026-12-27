@@ -1466,4 +1466,7 @@ export const enUS: Record<string, string> = {
   'dns.hostsLocopsBadge': 'LocOps',
   'dns.hostsAddManagedBtn': 'Add to hosts (LocOps)',
   'dns.hostsRemoveManagedBtn': 'Remove from hosts',
+  'projects.defaultWorkspaceName': 'Default Workspace',
+  'projects.colorHueLabel': 'Hue',
+  'notifications.ariaRegionLabel': 'Notifications',
 };

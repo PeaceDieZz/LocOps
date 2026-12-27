@@ -36,7 +36,7 @@
     <div
       class="mr-1 inline-flex rounded-md border border-border-subtle bg-surface p-0.5 text-xs font-medium"
       role="group"
-      aria-label="Language"
+      aria-label={formatMessage(locale, 'titlebar.language')}
     >
       <button
         type="button"
@@ -62,7 +62,7 @@
 
     <button
       type="button"
-      aria-label="Minimize"
+      aria-label={formatMessage(locale, 'titlebar.minimize')}
       onclick={() => void minimizeInstallerWindow()}
       class="flex h-7 w-7 items-center justify-center rounded-md text-muted-fg transition-colors hover:bg-surface-hover hover:text-foreground"
     >
@@ -70,7 +70,7 @@
     </button>
     <button
       type="button"
-      aria-label="Close"
+      aria-label={formatMessage(locale, 'titlebar.close')}
       disabled={busy}
       onclick={() => void closeInstallerWindow()}
       class="flex h-7 w-7 items-center justify-center rounded-md text-muted-fg transition-colors hover:bg-danger-bg hover:text-danger-fg disabled:opacity-40"

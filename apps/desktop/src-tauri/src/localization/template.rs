@@ -1283,6 +1283,9 @@ pub const CANONICAL_MESSAGES: &[(&str, &str)] = &[
     ("dns.hostsLocopsBadge", "LocOps"),
     ("dns.hostsAddManagedBtn", "Add to hosts (LocOps)"),
     ("dns.hostsRemoveManagedBtn", "Remove from hosts"),
+    ("projects.defaultWorkspaceName", "Default Workspace"),
+    ("projects.colorHueLabel", "Hue"),
+    ("notifications.ariaRegionLabel", "Notifications"),
 ];
 
 /// Generates a starter JSON template for community translation packs.

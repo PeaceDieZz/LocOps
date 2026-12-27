@@ -120,7 +120,12 @@
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col">
-  <WizardStepper steps={stepperItems} currentStepId={step} allCompleted={step === 'done'} />
+  <WizardStepper
+    steps={stepperItems}
+    currentStepId={step}
+    allCompleted={step === 'done'}
+    ariaLabel={t('stepper.progress')}
+  />
 
   <div class="flex min-h-0 flex-1 flex-col justify-between px-5 pt-4 pb-5">
     <div

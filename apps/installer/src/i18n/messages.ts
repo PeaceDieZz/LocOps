@@ -3,6 +3,10 @@ import type { InstallerLocale } from '../types/installer';
 const en = {
   'title.setup': 'LocOps Setup',
   'title.uninstall': 'LocOps Uninstall',
+  'titlebar.language': 'Language',
+  'titlebar.minimize': 'Minimize',
+  'titlebar.close': 'Close',
+  'stepper.progress': 'Progress',
   'nav.back': 'Back',
   'nav.next': 'Continue',
   'nav.install': 'Install LocOps',
@@ -177,6 +181,10 @@ export type MessageKey = keyof typeof en;
 const ru: Record<MessageKey, string> = {
   'title.setup': 'Установка LocOps',
   'title.uninstall': 'Удаление LocOps',
+  'titlebar.language': 'Язык интерфейса',
+  'titlebar.minimize': 'Свернуть',
+  'titlebar.close': 'Закрыть',
+  'stepper.progress': 'Этапы',
   'nav.back': 'Назад',
   'nav.next': 'Далее',
   'nav.install': 'Установить LocOps',

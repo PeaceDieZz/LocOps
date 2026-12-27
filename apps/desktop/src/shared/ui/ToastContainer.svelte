@@ -10,7 +10,7 @@
 {#if toasts.length > 0}
   <aside
     class="pointer-events-none fixed right-5 bottom-5 z-[1300] flex w-[calc(100vw-2.5rem)] max-w-[380px] flex-col-reverse gap-2.5"
-    aria-label="Notifications"
+    aria-label={t('notifications.ariaRegionLabel')}
     role="region"
   >
     {#each toasts as toast (toast.id)}

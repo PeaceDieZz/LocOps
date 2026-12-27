@@ -1486,4 +1486,7 @@ export const ruRU: Record<string, string> = {
   'dns.hostsLocopsBadge': 'LocOps',
   'dns.hostsAddManagedBtn': 'Добавить в hosts (LocOps)',
   'dns.hostsRemoveManagedBtn': 'Удалить из hosts',
+  'projects.defaultWorkspaceName': 'Основное пространство',
+  'projects.colorHueLabel': 'Оттенок',
+  'notifications.ariaRegionLabel': 'Уведомления',
 };

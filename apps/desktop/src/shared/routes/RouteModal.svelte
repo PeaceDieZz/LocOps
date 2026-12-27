@@ -235,7 +235,7 @@
     if (projects[0]) return projects[0].id;
 
     const created = await projectService.createProject({
-      name: 'Default Workspace',
+      name: t('projects.defaultWorkspaceName'),
       rootPath: null,
     });
     projects.push(created);
@@ -486,7 +486,10 @@
         <div
           class="rounded-[var(--radius-sm)] border border-border-subtle bg-surface px-3 py-2 text-xs text-secondary-fg"
         >
-          <span>{t('routes.autoWorkspaceHint')} <strong>Default Workspace</strong></span>
+          <span>
+            {t('routes.autoWorkspaceHint')}
+            <strong>{t('projects.defaultWorkspaceName')}</strong>
+          </span>
         </div>
       {/if}
     </div>
