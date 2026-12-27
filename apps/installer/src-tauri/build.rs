@@ -1,3 +1,51 @@
+struct TauriBuildLock(std::path::PathBuf);
+
+impl Drop for TauriBuildLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Serializes concurrent `tauri_build::try_build` calls across workspace Tauri crates so
+/// shared profile outputs (`WebView2Loader.dll`) do not trigger sharing violations or duplicate
+/// `cargo:rustc-link-arg-bins=.../libresource.a` emissions on retry.
+fn acquire_tauri_build_lock() -> Option<TauriBuildLock> {
+    let out_dir = std::env::var_os("OUT_DIR").map(std::path::PathBuf::from)?;
+    let profile_dir = out_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .unwrap_or(&out_dir);
+    let lock_path = profile_dir.join(".locops-tauri-build.lock");
+
+    for _ in 0..300 {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
+            Ok(_) => return Some(TauriBuildLock(lock_path)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                if let Ok(meta) = std::fs::metadata(&lock_path) {
+                    let is_stale = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age > std::time::Duration::from_secs(60));
+                    if is_stale {
+                        let _ = std::fs::remove_file(&lock_path);
+                        continue;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(_) => return None,
+        }
+    }
+
+    None
+}
+
 fn main() {
     if std::env::var_os("CARGO_FEATURE_GUI").is_some() {
         build_tauri_gui();
@@ -46,21 +94,12 @@ fn build_tauri_gui() {
     }
 
     // Two Tauri crates in the same workspace (`locops-desktop` & `locops-installer`) run
-    // `tauri_build::try_build` in parallel and both copy `WebView2Loader.dll`. Retry briefly on
-    // Windows sharing violation (`os error 32`).
-    for attempt in 0..10 {
-        let attrs = make_tauri_attrs();
-        match tauri_build::try_build(attrs) {
-            Ok(()) => break,
-            Err(err)
-                if cfg!(windows)
-                    && attempt < 9
-                    && (err.to_string().contains("os error 32")
-                        || err.to_string().contains("PermissionDenied")) =>
-            {
-                std::thread::sleep(std::time::Duration::from_millis(150));
-            }
-            Err(err) => panic!("failed to run tauri-build for locops-installer: {err}"),
+    // `tauri_build::try_build` in parallel and both copy `WebView2Loader.dll`. Serialize them
+    // with a profile-level lock so retries never duplicate `cargo:rustc-link-arg-bins`.
+    {
+        let _tauri_build_lock = acquire_tauri_build_lock();
+        if let Err(err) = tauri_build::try_build(make_tauri_attrs()) {
+            panic!("failed to run tauri-build for locops-installer: {err}");
         }
     }
 
