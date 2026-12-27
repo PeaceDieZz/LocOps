@@ -1051,14 +1051,13 @@ export const ruRU: Record<string, string> = {
   'diagnostics.sectionDesc':
     'Сквозная 7-этапная проверка (DNS, Шлюз, Firewall, TCP, TLS, HTTP/HTTPS, Бэкенд) и экспорт очищенного отчёта.',
   'diagnostics.targetSelectLabel': 'Цель диагностики',
-  'diagnostics.customDomainOption': 'Произвольный домен...',
-  'diagnostics.customDomainPlaceholder': 'app.localhost',
+  'diagnostics.noRoutesPlaceholder': 'Нет доступных маршрутов',
   'diagnostics.runBtn': 'Запустить диагностику',
   'diagnostics.runningBtn': 'Проверяем...',
   'diagnostics.recheckBtn': 'Повторить',
   'diagnostics.emptyTitle': 'Сетевая диагностика ещё не запускалась',
   'diagnostics.emptyDesc':
-    'Выберите маршрут или введите домен, чтобы проверить DNS, слушатели Caddy, правила Firewall, сертификат TLS, HTTP-ответ и доступность бэкенда.',
+    'Выберите маршрут, чтобы проверить DNS, слушатели Caddy, правила Firewall, сертификат TLS, HTTP-ответ и доступность бэкенда.',
   'diagnostics.elapsedLabel': 'Время',
   'diagnostics.pipelineTitle': 'Этапы проверки',
   'diagnostics.detailsTitle': 'Технические детали',

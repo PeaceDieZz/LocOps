@@ -25,7 +25,6 @@
     CopyButton,
     EmptyState,
     Icon,
-    Input,
     Modal,
     Select,
     Skeleton,
@@ -33,32 +32,20 @@
     cn,
   } from '../ui';
 
-  const CUSTOM_TARGET_VALUE = '__custom__';
-
-  let selectedTarget = $state<string>(CUSTOM_TARGET_VALUE);
-  let customDomain = $state('');
+  let selectedTarget = $state<string>('');
   let isPreviewModalOpen = $state(false);
 
   const routes = $derived(routeService.routes);
 
-  const selectItems = $derived<SelectOption[]>([
-    ...routes.map((route) => ({
+  const selectItems = $derived<SelectOption[]>(
+    routes.map((route) => ({
       value: route.id,
       label: `${route.domain} → ${route.target.host}:${route.target.port}`,
-    })),
-    {
-      value: CUSTOM_TARGET_VALUE,
-      label: t('diagnostics.customDomainOption'),
-    },
-  ]);
-
-  const isCustomMode = $derived(selectedTarget === CUSTOM_TARGET_VALUE || routes.length === 0);
+    }))
+  );
 
   const canRun = $derived.by(() => {
     if (diagnosticsService.isRunning) return false;
-    if (isCustomMode) {
-      return customDomain.trim().length > 0;
-    }
     return routes.some((r) => r.id === selectedTarget);
   });
 
@@ -139,8 +126,7 @@
   async function runCheck(): Promise<void> {
     if (!canRun) return;
     try {
-      const request = isCustomMode ? { domain: customDomain.trim() } : { routeId: selectedTarget };
-      await diagnosticsService.runNetworkDiagnostics(request);
+      await diagnosticsService.runNetworkDiagnostics({ routeId: selectedTarget });
     } catch (err: unknown) {
       notificationService.error(t('diagnostics.toast.failedTitle'), formatAppError(err));
     }
@@ -200,10 +186,6 @@
       const matched = byId ?? byDomain;
       if (matched) {
         selectedTarget = matched.id;
-        customDomain = '';
-      } else if (target.domain) {
-        selectedTarget = CUSTOM_TARGET_VALUE;
-        customDomain = target.domain;
       }
       if (isTauriEnvironment()) {
         void diagnosticsService
@@ -217,19 +199,14 @@
 
   $effect(() => {
     const current = activeReport;
-    if (
-      selectedTarget === CUSTOM_TARGET_VALUE &&
-      !customDomain &&
-      !navigationStore.pendingDiagnosticTarget
-    ) {
-      if (current) {
-        if (current.route_id && routes.some((r) => r.id === current.route_id)) {
-          selectedTarget = current.route_id;
-        } else {
-          customDomain = current.domain;
-        }
+    const hasValidSelection = routes.some((r) => r.id === selectedTarget);
+    if (!hasValidSelection && !navigationStore.pendingDiagnosticTarget) {
+      if (current?.route_id && routes.some((r) => r.id === current.route_id)) {
+        selectedTarget = current.route_id;
       } else if (routes.length > 0) {
         selectedTarget = routes[0]!.id;
+      } else {
+        selectedTarget = '';
       }
     }
   });
@@ -250,28 +227,15 @@
         <Select
           bind:value={selectedTarget}
           items={selectItems}
+          disabled={routes.length === 0}
+          placeholder={routes.length === 0
+            ? t('diagnostics.noRoutesPlaceholder')
+            : t('diagnostics.targetSelectLabel')}
           ariaLabel={t('diagnostics.targetSelectLabel')}
           size="sm"
           testId="diagnostics-target-select"
         />
       </div>
-
-      {#if isCustomMode}
-        <form
-          class="min-w-0 flex-1"
-          onsubmit={(e: SubmitEvent) => {
-            e.preventDefault();
-            if (canRun) void runCheck();
-          }}
-        >
-          <Input
-            bind:value={customDomain}
-            class="h-[var(--density-control-height-sm)] text-xs"
-            placeholder={t('diagnostics.customDomainPlaceholder')}
-            testId="diagnostics-custom-domain-input"
-          />
-        </form>
-      {/if}
 
       <Button
         variant="primary"
