@@ -236,12 +236,12 @@ describe('UI Primitives & Tokens (LOC-0015)', () => {
       expect(popoverSrc).toContain('z-[1200]');
       expect(popoverSrc).not.toContain('z-[60]');
 
-      const projectsSrc = readFileSync(
-        resolve(import.meta.dirname, '../src/routes/ProjectsView.svelte'),
+      const projectCardSrc = readFileSync(
+        resolve(import.meta.dirname, '../src/shared/projects/ProjectCard.svelte'),
         'utf-8'
       );
-      expect(projectsSrc).toContain('transition-[scale,opacity,right,bottom]');
-      expect(projectsSrc).toContain('transition-[scale,opacity]');
+      expect(projectCardSrc).toContain('transition-[scale,opacity,right,bottom]');
+      expect(projectCardSrc).toContain('transition-[scale,opacity]');
     });
   });
 });

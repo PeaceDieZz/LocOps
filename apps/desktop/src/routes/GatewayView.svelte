@@ -1,7 +1,7 @@
 ﻿<script lang="ts">
   import { onMount } from 'svelte';
   import { t, formatAppError } from '../shared/i18n/localizationService.svelte';
-  import { Badge, Button, Collapsible, CopyButton, Icon, Skeleton, cn } from '../shared/ui';
+  import { Button, Icon, cn } from '../shared/ui';
   import { notificationService } from '../shared/notifications/notificationService.svelte';
   import { navigationStore } from '../shared/layout/navigation.svelte';
   import { gatewayService } from '../shared/gateway/gatewayService.svelte';
@@ -10,6 +10,8 @@
   import { routeService } from '../shared/routes/routeService.svelte';
   import GatewayConfigPanel from '../shared/gateway/GatewayConfigPanel.svelte';
   import GatewayCertificatesPanel from '../shared/certificates/GatewayCertificatesPanel.svelte';
+  import GatewayHeroPanel from '../shared/gateway/GatewayHeroPanel.svelte';
+  import GatewayDiagnosticsSection from '../shared/gateway/GatewayDiagnosticsSection.svelte';
   import GatewayServiceModals from '../shared/gateway/GatewayServiceModals.svelte';
 
   let isDetailsExpanded = $state(false);
@@ -374,449 +376,54 @@
     </header>
 
     <!-- Hero Status Panel -->
-    {#if !discovery && isChecking}
-      <div
-        class="flex flex-col gap-4 rounded-[var(--radius-lg)] border border-border-subtle bg-surface p-5"
-        aria-busy="true"
-      >
-        <Skeleton width="180px" height="20px" />
-        <Skeleton width="58%" height="16px" />
-        <div class="grid grid-cols-1 gap-3 pt-2 md:grid-cols-3">
-          <Skeleton height="84px" rounded="var(--radius-md)" />
-          <Skeleton height="84px" rounded="var(--radius-md)" />
-          <Skeleton height="84px" rounded="var(--radius-md)" />
-        </div>
-      </div>
-    {:else}
-      <section
-        class="overflow-hidden rounded-[var(--radius-lg)] border border-border-subtle bg-surface"
-      >
-        <div class="flex flex-col gap-4 p-5 lg:p-6">
-          <!-- Status Row -->
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div class="flex items-center gap-2.5">
-              <span class="relative flex size-2.5 shrink-0 items-center justify-center">
-                {#if isRunning}
-                  <span
-                    class="absolute inline-flex size-full animate-ping rounded-full bg-success-fg opacity-45"
-                  ></span>
-                {/if}
-                <span
-                  class={cn(
-                    'relative inline-flex size-2.5 rounded-full',
-                    isRunning ? 'bg-success-fg' : !isInstalled ? 'bg-muted-fg' : 'bg-warning-fg'
-                  )}
-                ></span>
-              </span>
-              <span class="text-sm font-semibold text-foreground">
-                {#if isRunning}
-                  {t('gateway.activeTitle')}
-                {:else if !isInstalled}
-                  {t('gateway.notInstalledTitle')}
-                {:else}
-                  {t('gateway.stoppedTitle')}
-                {/if}
-              </span>
-            </div>
-
-            <Badge
-              variant={isRunning ? 'success' : !isInstalled ? 'neutral' : 'warning'}
-              size="sm"
-              dot
-              pill
-            >
-              {#if isRunning}
-                {t('gateway.statusRunning')}
-              {:else if !isInstalled}
-                {t('gateway.statusNotInstalled')}
-              {:else}
-                {t('gateway.statusStopped')}
-              {/if}
-            </Badge>
-          </div>
-
-          <!-- Description & Binary Path -->
-          <div class="flex flex-col gap-2">
-            <h2 class="m-0 text-base font-semibold text-foreground">
-              {#if isRunning}
-                {t('gateway.activeDesc')}
-              {:else if !isInstalled}
-                {t('gateway.notInstalledDesc')}
-              {:else}
-                {t('gateway.stoppedDesc')}
-              {/if}
-            </h2>
-            <p class="m-0 text-[13px] text-secondary-fg">{t('gateway.heroSubtext')}</p>
-
-            {#if isInstalled && discovery?.binary_path}
-              <div
-                class="mt-1 flex flex-wrap items-center gap-2 rounded-[var(--radius-sm)] border border-border-subtle bg-background px-3 py-2 text-xs"
-              >
-                <span class="font-medium text-muted-fg">
-                  {discovery.service_name
-                    ? t('gateway.serviceExecutableLabel', { name: discovery.service_name })
-                    : t('gateway.detectedBinaryLabel')}
-                </span>
-                <code class="min-w-0 flex-1 truncate font-mono text-foreground">
-                  {discovery.binary_path}
-                </code>
-                <CopyButton text={discovery.binary_path} title={t('common.copyPath')} />
-              </div>
-            {:else if !isInstalled}
-              <div
-                class="mt-1 flex flex-col gap-3 rounded-[var(--radius-md)] border border-warning-border bg-warning-bg/50 p-3.5"
-              >
-                <div class="flex flex-wrap items-center justify-between gap-2.5">
-                  <div class="flex flex-col gap-0.5">
-                    <span class="text-xs font-semibold text-foreground">
-                      {t('gateway.downloadBundledTitle')}
-                    </span>
-                    <span class="text-xs text-secondary-fg">
-                      {t('gateway.downloadBundledDesc')}
-                    </span>
-                  </div>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    loading={operatingAction === 'download'}
-                    disabled={isOperating || isChecking}
-                    onclick={() => {
-                      downloadInstallService = true;
-                      downloadAutoStart = true;
-                      isDownloadModalOpen = true;
-                    }}
-                  >
-                    {#if operatingAction !== 'download'}
-                      <Icon name="download" size={13} />
-                    {/if}
-                    <span>{t('gateway.downloadBundledCaddy')}</span>
-                  </Button>
-                </div>
-                <div class="border-t border-border-subtle pt-2.5 flex flex-col gap-2">
-                  <div class="flex flex-col gap-0.5">
-                    <span class="text-xs font-semibold text-warning-fg">
-                      {t('gateway.customPathTitle')}
-                    </span>
-                    <span class="text-xs text-secondary-fg">{t('gateway.customPathDesc')}</span>
-                  </div>
-                  <div class="flex flex-wrap items-center gap-2">
-                    <input
-                      type="text"
-                      bind:value={customBinaryPathInput}
-                      placeholder={t('gateway.customPathPlaceholder')}
-                      class="h-[var(--density-control-height-sm)] min-w-[220px] flex-1 rounded-[var(--radius-sm)] border border-border bg-background px-2.5 font-mono text-xs text-foreground placeholder:text-muted-fg focus:border-accent focus:outline-none"
-                    />
-                    <Button variant="secondary" size="sm" onclick={selectBinaryFile}>
-                      {t('gateway.browseFile')}
-                    </Button>
-                    <Button variant="primary" size="sm" onclick={applyCustomPath}>
-                      {t('gateway.applyPath')}
-                    </Button>
-                    {#if customBinaryPathInput}
-                      <Button variant="outline" size="sm" onclick={resetCustomPath}>
-                        {t('gateway.resetPath')}
-                      </Button>
-                    {/if}
-                  </div>
-                </div>
-              </div>
-            {/if}
-
-            <!-- Lifecycle Controls -->
-            {#if isInstalled}
-              <div class="flex flex-wrap items-center gap-2 pt-2">
-                {#if hasRegisteredService && !isRunning}
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    loading={operatingAction === 'start'}
-                    onclick={() => performAction('start')}
-                    disabled={isOperating || isChecking}
-                  >
-                    {#if operatingAction !== 'start'}
-                      <Icon name="play" size={13} />
-                    {/if}
-                    <span>
-                      {operatingAction === 'start' ? t('gateway.operating') : t('gateway.start')}
-                    </span>
-                  </Button>
-                {:else if isRunning}
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onclick={() => performAction('restart')}
-                    disabled={isOperating || isChecking}
-                  >
-                    <Icon
-                      name="rotate-cw"
-                      size={13}
-                      class={cn(operatingAction === 'restart' && 'animate-spin')}
-                    />
-                    <span>
-                      {operatingAction === 'restart'
-                        ? t('gateway.operating')
-                        : t('gateway.restart')}
-                    </span>
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onclick={() => performAction('stop')}
-                    disabled={isOperating || isChecking}
-                  >
-                    <Icon name="square" size={12} />
-                    <span>
-                      {operatingAction === 'stop' ? t('gateway.operating') : t('gateway.stop')}
-                    </span>
-                  </Button>
-                {/if}
-                {#if discovery?.bundled_binary_path && !hasRegisteredService}
-                  <Button
-                    variant={isRunning ? 'secondary' : 'primary'}
-                    size="sm"
-                    loading={operatingAction === 'install'}
-                    onclick={() => {
-                      installAutoStart = true;
-                      isInstallModalOpen = true;
-                    }}
-                    disabled={isOperating || isChecking}
-                  >
-                    {#if operatingAction !== 'install'}
-                      <Icon name="plus" size={13} />
-                    {/if}
-                    <span>{t('gateway.installService')}</span>
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    loading={operatingAction === 'remove_files'}
-                    onclick={() => (isRemoveFilesModalOpen = true)}
-                    disabled={isOperating || isChecking}
-                  >
-                    <Icon name="trash" size={12} />
-                    <span>{t('gateway.removeBundledFiles')}</span>
-                  </Button>
-                {:else if !discovery?.bundled_binary_path}
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    loading={operatingAction === 'download'}
-                    onclick={() => {
-                      downloadInstallService = !hasRegisteredService;
-                      downloadAutoStart = !hasRegisteredService;
-                      isDownloadModalOpen = true;
-                    }}
-                    disabled={isOperating || isChecking}
-                  >
-                    {#if operatingAction !== 'download'}
-                      <Icon name="download" size={13} />
-                    {/if}
-                    <span>{t('gateway.downloadBundledCaddy')}</span>
-                  </Button>
-                {/if}
-                {#if discovery?.bundled_binary_path && hasRegisteredService}
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    loading={operatingAction === 'uninstall'}
-                    onclick={() => {
-                      uninstallRemoveFiles = false;
-                      isUninstallModalOpen = true;
-                    }}
-                    disabled={isOperating || isChecking}
-                  >
-                    <Icon name="trash" size={12} />
-                    <span>{t('gateway.uninstallService')}</span>
-                  </Button>
-                {:else if hasRegisteredService}
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    loading={operatingAction === 'uninstall'}
-                    onclick={() => {
-                      uninstallRemoveFiles = false;
-                      isUninstallModalOpen = true;
-                    }}
-                    disabled={isOperating || isChecking}
-                  >
-                    <Icon name="trash" size={12} />
-                    <span>{t('gateway.uninstallService')}</span>
-                  </Button>
-                {/if}
-              </div>
-            {/if}
-          </div>
-        </div>
-
-        <!-- 3-Column Hairline Metrics Strip -->
-        <div
-          class="grid grid-cols-1 divide-y divide-border-subtle border-t border-border-subtle bg-canvas/35 md:grid-cols-3 md:divide-x md:divide-y-0"
-        >
-          <div class="flex flex-col gap-1.5 px-5 py-4">
-            <span class="text-xs font-medium text-muted-fg">{t('gateway.portsTitle')}</span>
-            <div class="flex flex-wrap items-center gap-1.5">
-              {#if discovery && discovery.listening_ports.length > 0}
-                {#each discovery.listening_ports as port (port)}
-                  <Badge variant="info" size="sm">
-                    <span class="font-mono">
-                      {port}
-                      {port === 80 ? 'HTTP' : port === 443 ? 'HTTPS' : port === 2019 ? 'Admin' : ''}
-                    </span>
-                  </Badge>
-                {/each}
-              {:else}
-                <Badge variant="neutral" size="sm">{t('gateway.noListeners')}</Badge>
-              {/if}
-            </div>
-            <span class="text-xs text-secondary-fg">
-              {isRunning ? t('gateway.listenersActive') : t('gateway.serviceInactive')}
-            </span>
-          </div>
-
-          <button
-            type="button"
-            onclick={navigateToRoutes}
-            class="group flex flex-col gap-1.5 px-5 py-4 text-left transition-colors hover:bg-surface-hover/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <span class="text-xs font-medium text-muted-fg">{t('nav.routes')}</span>
-            <div class="flex items-baseline gap-2">
-              <span class="font-mono text-xl font-bold text-foreground tabular-nums">
-                {activeRoutesCount}
-              </span>
-              <span class="text-xs text-secondary-fg">{t('gateway.activeRoutesSuffix')}</span>
-            </div>
-            <span class="inline-flex items-center gap-1 text-xs font-medium text-accent">
-              <span>{t('gateway.goToRoutes')}</span>
-              <Icon
-                name="chevron-right"
-                size={12}
-                class="transition-transform group-hover:translate-x-0.5"
-              />
-            </span>
-          </button>
-
-          <div class="flex flex-col gap-1.5 px-5 py-4">
-            <span class="text-xs font-medium text-muted-fg">{t('gateway.engineTitle')}</span>
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="font-mono text-base font-semibold text-foreground">
-                {discovery?.version
-                  ? `Caddy v${discovery.version.replace(/^v+/i, '')}`
-                  : isInstalled
-                    ? 'Caddy'
-                    : t('gateway.notInstalledShort')}
-              </span>
-              {#if discovery?.is_bundled_binary}
-                <Badge variant="info" size="sm">{t('gateway.bundledBadge')}</Badge>
-              {/if}
-            </div>
-            <span class="text-xs text-secondary-fg">
-              {discovery?.is_bundled_binary
-                ? t('gateway.bundledPathUsed')
-                : discovery?.found_in_path
-                  ? t('gateway.foundInPath')
-                  : discovery?.binary_path
-                    ? t('gateway.customPathUsed')
-                    : t('gateway.binaryNotFound')}
-            </span>
-          </div>
-        </div>
-      </section>
-    {/if}
+    <GatewayHeroPanel
+      {discovery}
+      {isChecking}
+      {isRunning}
+      {isInstalled}
+      {hasRegisteredService}
+      {activeRoutesCount}
+      {isOperating}
+      {operatingAction}
+      bind:customBinaryPathInput
+      onPerformAction={performAction}
+      onOpenDownloadModal={(installService, autoStart) => {
+        downloadInstallService = installService;
+        downloadAutoStart = autoStart;
+        isDownloadModalOpen = true;
+      }}
+      onOpenInstallModal={() => {
+        installAutoStart = true;
+        isInstallModalOpen = true;
+      }}
+      onOpenUninstallModal={() => {
+        uninstallRemoveFiles = false;
+        isUninstallModalOpen = true;
+      }}
+      onOpenRemoveFilesModal={() => {
+        isRemoveFilesModalOpen = true;
+      }}
+      onSelectBinaryFile={selectBinaryFile}
+      onApplyCustomPath={applyCustomPath}
+      onResetCustomPath={resetCustomPath}
+      onNavigateToRoutes={navigateToRoutes}
+    />
 
     <GatewayConfigPanel {discovery} onConfigChanged={handleConfigChanged} />
 
     <GatewayCertificatesPanel />
 
     <!-- Technical Diagnostics Collapsible -->
-    <Collapsible
+    <GatewayDiagnosticsSection
       bind:open={isDetailsExpanded}
-      title={t('gateway.detailsTitle')}
-      subtitle={isDetailsExpanded ? t('gateway.detailsToggleHide') : t('gateway.detailsToggleShow')}
-    >
-      <div class="flex flex-col divide-y divide-border-subtle text-[13px]">
-        <div class="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0">
-          <span class="font-medium text-muted-fg">{t('gateway.adminApiEndpointLabel')}</span>
-          <div class="flex items-center gap-1.5">
-            <Badge
-              variant={typeof discovery?.admin_api_status === 'object' &&
-              discovery.admin_api_status.status === 'reachable'
-                ? 'success'
-                : 'neutral'}
-              size="sm"
-              dot
-            >
-              {typeof discovery?.admin_api_status === 'object' &&
-              discovery.admin_api_status.status === 'reachable'
-                ? t('gateway.adminApiReachable')
-                : t('gateway.adminApiUnreachable')}
-            </Badge>
-            <code
-              class="rounded-[var(--radius-xs)] border border-border-subtle bg-background px-2 py-0.5 font-mono text-xs text-foreground"
-            >
-              {adminEndpoint}
-            </code>
-            <CopyButton text={adminEndpoint} title={t('common.copy')} />
-          </div>
-        </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-2 py-2.5">
-          <span class="font-medium text-muted-fg">{t('gateway.serviceNameLabel')}</span>
-          {#if hasRegisteredService && discovery?.service_name}
-            <code class="font-mono text-xs text-foreground">{discovery.service_name}</code>
-          {:else}
-            <span class="text-xs text-muted-fg">{t('gateway.serviceNotRegistered')}</span>
-          {/if}
-        </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-2 py-2.5">
-          <span class="font-medium text-muted-fg">{t('gateway.bundledBinaryPathLabel')}</span>
-          {#if discovery?.bundled_binary_path}
-            <div class="flex items-center gap-1.5 min-w-0 max-w-full">
-              <code class="truncate font-mono text-xs text-foreground">
-                {discovery.bundled_binary_path}
-              </code>
-              <CopyButton text={discovery.bundled_binary_path} title={t('common.copyPath')} />
-            </div>
-          {:else}
-            <span class="text-xs text-muted-fg">{t('gateway.notInstalledShort')}</span>
-          {/if}
-        </div>
-
-        <div class="flex flex-col gap-2 pt-3">
-          <span class="font-medium text-muted-fg">{t('gateway.customPathTitle')}</span>
-          <div class="flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              bind:value={customBinaryPathInput}
-              placeholder={t('gateway.customPathPlaceholder')}
-              class="h-[var(--density-control-height-sm)] min-w-[240px] flex-1 rounded-[var(--radius-sm)] border border-border bg-background px-2.5 font-mono text-xs text-foreground placeholder:text-muted-fg focus:border-accent focus:outline-none"
-            />
-            <Button variant="secondary" size="sm" onclick={selectBinaryFile}>
-              {t('gateway.browseFile')}
-            </Button>
-            <Button variant="primary" size="sm" onclick={applyCustomPath}>
-              {t('gateway.applyPath')}
-            </Button>
-            {#if customBinaryPathInput}
-              <Button variant="outline" size="sm" onclick={resetCustomPath}>
-                {t('gateway.resetPath')}
-              </Button>
-            {/if}
-          </div>
-          {#if hasRegisteredService}
-            <span class="text-xs text-muted-fg">{t('gateway.windowsBinaryNote')}</span>
-          {/if}
-          {#if discovery?.binary_path}
-            <span class="text-xs text-secondary-fg">
-              {discovery?.found_in_path
-                ? t('gateway.detectedInPathLabel')
-                : t('gateway.detectedBinaryShort')}:
-              <code class="ml-1 font-mono text-foreground">{discovery.binary_path}</code>
-            </span>
-          {/if}
-        </div>
-      </div>
-    </Collapsible>
+      {discovery}
+      {hasRegisteredService}
+      {adminEndpoint}
+      bind:customBinaryPathInput
+      onSelectBinaryFile={selectBinaryFile}
+      onApplyCustomPath={applyCustomPath}
+      onResetCustomPath={resetCustomPath}
+    />
   </div>
 </div>
 
