@@ -35,6 +35,8 @@ export function isLocalDomain(raw: string): boolean {
     cleaned.endsWith('.local') ||
     cleaned.endsWith('.internal') ||
     cleaned.endsWith('.test') ||
+    cleaned.endsWith('.lan') ||
+    cleaned.endsWith('.home.arpa') ||
     cleaned === '127.0.0.1' ||
     cleaned === '::1'
   );

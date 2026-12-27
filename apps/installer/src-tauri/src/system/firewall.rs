@@ -220,6 +220,7 @@ pub fn inspect_uninstall_artifacts(install_dir: &Path) -> UninstallArtifactsInfo
     let has_bundled_caddy = install_dir.join("caddy").join("caddy.exe").is_file();
     let has_firewall_rules = has_locops_firewall_rules();
     let (has_user_ca_cert, has_machine_ca_cert) = inspect_ca_trust_stores();
+    let managed_hosts_entries = inspect_managed_hosts_count();
 
     UninstallArtifactsInfo {
         install_dir: install_dir.to_string_lossy().to_string(),
@@ -231,5 +232,6 @@ pub fn inspect_uninstall_artifacts(install_dir: &Path) -> UninstallArtifactsInfo
         has_firewall_rules,
         has_user_ca_cert,
         has_machine_ca_cert,
+        managed_hosts_entries,
     }
 }

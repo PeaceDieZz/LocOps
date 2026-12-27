@@ -146,3 +146,108 @@ fn test_native_dns_resolver_system_resolution() {
         "all localhost IPs should be loopback"
     );
 }
+
+#[test]
+fn test_managed_hosts_manager_upsert_conflicts_crlf_and_remove() {
+    use locops_core::domain::dns::{
+        HostsMutationStatus, MANAGED_HOSTS_END_MARKER, MANAGED_HOSTS_START_MARKER,
+    };
+    use locops_platform::dns::ManagedHostsManager;
+
+    let dir = tempdir().expect("create tempdir");
+    let hosts_path = dir.path().join("hosts");
+    let initial = "# User header\r\n127.0.0.1 existing-loopback.local\r\n192.168.1.44 nas.lan # Keep me\r\n";
+    std::fs::write(&hosts_path, initial).expect("seed hosts");
+
+    let manager = ManagedHostsManager::with_path(hosts_path.clone());
+    let reader = NativeHostsFileReader::with_path(hosts_path.clone());
+
+    // 1. External loopback is treated as no-op without writing
+    let loop_res = manager
+        .upsert_entry("existing-loopback.local")
+        .expect("external loopback no-op");
+    assert_eq!(loop_res.status, HostsMutationStatus::AlreadyExistsExternalLoopback);
+    assert_eq!(loop_res.managed_count, 0);
+
+    // 2. External non-loopback fails closed with ConflictExternalIp
+    let conflict_res = manager.upsert_entry("nas.lan").expect("conflict report");
+    assert_eq!(
+        conflict_res.status,
+        HostsMutationStatus::ConflictExternalIp {
+            existing_ip: "192.168.1.44".to_string(),
+            line_number: 3,
+        }
+    );
+
+    // 3. Upsert allowed local TLD writes isolated marker block & preserves CRLF/comments
+    let add1 = manager.upsert_entry("app.test").expect("upsert app.test");
+    assert_eq!(add1.status, HostsMutationStatus::Added);
+    assert_eq!(add1.managed_count, 1);
+
+    let add_dup = manager.upsert_entry("app.test").expect("idempotent upsert");
+    assert_eq!(add_dup.status, HostsMutationStatus::AlreadyManaged);
+    assert_eq!(add_dup.managed_count, 1);
+
+    let add2 = manager.upsert_entry("api.internal").expect("upsert api.internal");
+    assert_eq!(add2.status, HostsMutationStatus::Added);
+    assert_eq!(add2.managed_count, 2);
+
+    let content_after_add = std::fs::read_to_string(&hosts_path).expect("read after add");
+    assert!(content_after_add.contains("# User header\r\n127.0.0.1 existing-loopback.local\r\n192.168.1.44 nas.lan # Keep me\r\n"));
+    assert!(content_after_add.contains(MANAGED_HOSTS_START_MARKER));
+    assert!(content_after_add.contains(MANAGED_HOSTS_END_MARKER));
+
+    // Reader marks managed vs external entries accurately
+    let all_entries = reader.read_all_entries().expect("read entries");
+    let app_entry = all_entries.iter().find(|e| e.hostname == "app.test").unwrap();
+    assert!(app_entry.is_locops_managed);
+    let nas_entry = all_entries.iter().find(|e| e.hostname == "nas.lan").unwrap();
+    assert!(!nas_entry.is_locops_managed);
+
+    // 4. Remove one leaves block intact, remove last removes block cleanly
+    let rem1 = manager.remove_entry("app.test").expect("remove app.test");
+    assert_eq!(rem1.status, HostsMutationStatus::Removed);
+    assert_eq!(rem1.managed_count, 1);
+
+    let rem2 = manager
+        .remove_entry("api.internal")
+        .expect("remove api.internal");
+    assert_eq!(rem2.status, HostsMutationStatus::Removed);
+    assert_eq!(rem2.managed_count, 0);
+
+    let content_after_clean = std::fs::read_to_string(&hosts_path).expect("read after clean");
+    assert_eq!(content_after_clean, initial);
+}
+
+#[test]
+fn test_managed_hosts_manager_rejects_public_and_localhost_domains() {
+    use locops_platform::dns::ManagedHostsManager;
+
+    let dir = tempdir().expect("create tempdir");
+    let manager = ManagedHostsManager::with_path(dir.path().join("hosts"));
+
+    for blocked in ["example.com", "sub.webdevs.fun", "app.localhost", "127.0.0.1"] {
+        assert!(
+            manager.upsert_entry(blocked).is_err(),
+            "expected '{blocked}' to be rejected for managed hosts"
+        );
+    }
+}
+
+#[test]
+fn test_hosts_reader_handles_utf8_bom_on_first_line() {
+    use locops_core::domain::dns::{MANAGED_HOSTS_END_MARKER, MANAGED_HOSTS_START_MARKER};
+
+    let dir = tempdir().expect("create tempdir");
+    let hosts_path = dir.path().join("hosts");
+    let bom_content = format!(
+        "\u{FEFF}{MANAGED_HOSTS_START_MARKER}\n127.0.0.1 bom-managed.test\n{MANAGED_HOSTS_END_MARKER}\n"
+    );
+    std::fs::write(&hosts_path, bom_content).expect("write bom hosts");
+
+    let reader = NativeHostsFileReader::with_path(hosts_path);
+    let entries = reader.read_all_entries().expect("read bom entries");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].hostname, "bom-managed.test");
+    assert!(entries[0].is_locops_managed);
+}

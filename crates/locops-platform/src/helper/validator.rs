@@ -252,6 +252,20 @@ impl RequestValidator {
                 self.validate_identifier("Secret ID", secret_id)?;
                 Ok(())
             }
+
+            PrivilegedOperation::HostsEntryUpsert { domain }
+            | PrivilegedOperation::HostsEntryRemove { domain } => {
+                locops_core::domain::dns::validate_managed_hosts_domain(domain).map_err(|e| {
+                    let msg = e.message;
+                    let code = if msg.contains("Only local TLD") || msg.contains("localhost") {
+                        HelperErrorCode::DisallowedOperation
+                    } else {
+                        HelperErrorCode::InvalidArguments
+                    };
+                    HelperError::new(code, msg)
+                })?;
+                Ok(())
+            }
         }
     }
 

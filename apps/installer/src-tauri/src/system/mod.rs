@@ -483,6 +483,8 @@ mod acl;
 #[cfg(windows)]
 mod firewall;
 #[cfg(windows)]
+mod hosts;
+#[cfg(windows)]
 mod process;
 #[cfg(windows)]
 mod registry;
@@ -499,6 +501,8 @@ mod tests;
 pub use acl::*;
 #[cfg(windows)]
 pub use firewall::*;
+#[cfg(windows)]
+pub use hosts::*;
 #[cfg(windows)]
 pub use process::*;
 #[cfg(windows)]

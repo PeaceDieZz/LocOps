@@ -626,3 +626,68 @@ fn test_validator_wave1_blocks_arbitrary_caddy_subcommands_port_2019_and_excess_
         HelperErrorCode::InvalidArguments
     );
 }
+
+#[test]
+fn test_validator_managed_hosts_allowlist_and_sanitization() {
+    let token = generate_session_token();
+    let validator = RequestValidator::with_session_token(&token);
+
+    for valid in [
+        "app.test",
+        "portal.local",
+        "db.internal",
+        "nas.lan",
+        "service.home.arpa",
+    ] {
+        for op in [
+            PrivilegedOperation::HostsEntryUpsert {
+                domain: valid.to_string(),
+            },
+            PrivilegedOperation::HostsEntryRemove {
+                domain: valid.to_string(),
+            },
+        ] {
+            assert!(
+                validator
+                    .validate(&PrivilegedRequest::new(op, 1000, &token))
+                    .is_ok(),
+                "expected valid local TLD '{valid}' to pass validator"
+            );
+        }
+    }
+
+    for disallowed in ["example.com", "app.localhost", "localhost"] {
+        let op = PrivilegedOperation::HostsEntryUpsert {
+            domain: disallowed.to_string(),
+        };
+        assert_eq!(
+            validator
+                .validate(&PrivilegedRequest::new(op, 1000, &token))
+                .unwrap_err()
+                .code,
+            HelperErrorCode::DisallowedOperation,
+            "expected '{disallowed}' to return DisallowedOperation"
+        );
+    }
+
+    for invalid in [
+        "",
+        " app.test",
+        "app.test\n127.0.0.1 evil.com",
+        "app.test # comment",
+        "*.app.test",
+        "127.0.0.1",
+    ] {
+        let op = PrivilegedOperation::HostsEntryUpsert {
+            domain: invalid.to_string(),
+        };
+        assert_eq!(
+            validator
+                .validate(&PrivilegedRequest::new(op, 1000, &token))
+                .unwrap_err()
+                .code,
+            HelperErrorCode::InvalidArguments,
+            "expected '{invalid}' to return InvalidArguments"
+        );
+    }
+}

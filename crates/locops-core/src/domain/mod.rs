@@ -48,8 +48,12 @@ pub use diagnostics::{
     RedactedRouteSummary, RootCauseCode, TcpProbeOutcome, TlsProbeDetails,
 };
 pub use dns::{
-    DnsDiagnosticResult, DnsIssue, DnsIssueKind, DnsQueryStatus, DnsRecord, DnsRecordType,
-    DomainKind, DomainRegistryEntry, HostsFileEntry, HostsFileInspection, IssueSeverity,
+    inspect_managed_hosts_content, plan_hosts_remove, plan_hosts_remove_all_managed,
+    plan_hosts_upsert, validate_managed_hosts_domain, DnsDiagnosticResult, DnsIssue, DnsIssueKind,
+    DnsQueryStatus, DnsRecord, DnsRecordType, DomainKind, DomainRegistryEntry, HostsFileEntry,
+    HostsFileInspection, HostsMutationOutcome, HostsMutationStatus, IssueSeverity,
+    ManagedHostsSnapshot, ALLOWED_MANAGED_HOSTS_TLDS, MANAGED_HOSTS_END_MARKER,
+    MANAGED_HOSTS_START_MARKER,
 };
 pub use docker::{
     build_docker_quick_route_suggestion, classify_docker_port_binding,

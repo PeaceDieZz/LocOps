@@ -5,6 +5,7 @@ import type {
   DnsDiagnosticResult,
   DomainRegistryEntry,
   HostsFileInspection,
+  HostsMutationOutcome,
 } from '../../types/domain';
 
 interface RouteDiagnosticTarget {
@@ -214,6 +215,20 @@ class DomainService {
     return await invoke<HostsFileInspection>('domain_inspect_hosts_file', {
       domain: domain || null,
     });
+  }
+
+  /**
+   * Inserts `127.0.0.1 <domain>` into the isolated LocOps-managed block of the system hosts file.
+   */
+  async upsertManagedHostsEntry(domain: string): Promise<HostsMutationOutcome> {
+    return await invoke<HostsMutationOutcome>('domain_hosts_upsert_entry', { domain });
+  }
+
+  /**
+   * Removes `<domain>` strictly from the isolated LocOps-managed block of the system hosts file.
+   */
+  async removeManagedHostsEntry(domain: string): Promise<HostsMutationOutcome> {
+    return await invoke<HostsMutationOutcome>('domain_hosts_remove_entry', { domain });
   }
 
   /**

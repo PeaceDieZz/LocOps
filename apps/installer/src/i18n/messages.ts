@@ -147,6 +147,9 @@ const en = {
   'uninstall.optCaTrustTitle': 'Revoke trusted local Caddy Root CA certificate',
   'uninstall.optCaTrustDesc':
     'Removes "Caddy Local Authority" from Windows Root certificate trust stores.',
+  'uninstall.optManagedHostsTitle': 'Remove LocOps-managed hosts entries ({count})',
+  'uninstall.optManagedHostsDesc':
+    'Removes only the isolated LocOps marker block from Windows hosts without touching custom lines (requires UAC).',
   'uninstall.optAppDataTitle': 'Delete application data, database, settings, and backups',
   'uninstall.optAppDataDesc':
     'Permanently deletes %APPDATA%\\com.locops.desktop and %LOCALAPPDATA%\\com.locops.desktop.',
@@ -162,6 +165,7 @@ const en = {
   'uninstall.doneItemCaddyFiles': 'Bundled Caddy files removed',
   'uninstall.doneItemFirewall': 'Windows Firewall rules created by LocOps removed',
   'uninstall.doneItemCa': 'Trusted Caddy Local Authority certificate revoked',
+  'uninstall.doneItemManagedHosts': 'LocOps-managed entries removed from hosts file',
   'uninstall.doneItemAppDataRemoved':
     'Database, settings, themes, logs, and backups permanently deleted',
   'uninstall.doneItemAppDataKept':
@@ -318,6 +322,9 @@ const ru: Record<MessageKey, string> = {
   'uninstall.optCaTrustTitle': 'Отозвать доверие локальному корневому сертификату Caddy',
   'uninstall.optCaTrustDesc':
     'Удаляет сертификат «Caddy Local Authority» из доверенных корневых хранилищ Windows.',
+  'uninstall.optManagedHostsTitle': 'Удалить управляемые записи LocOps из файла hosts ({count})',
+  'uninstall.optManagedHostsDesc':
+    'Удаляет только изолированный блок LocOps из системного файла hosts, сохраняя все ваши записи (требуется UAC).',
   'uninstall.optAppDataTitle': 'Удалить данные приложения, базу, настройки и бэкапы',
   'uninstall.optAppDataDesc':
     'Безвозвратно удаляет %APPDATA%\\com.locops.desktop и %LOCALAPPDATA%\\com.locops.desktop.',
@@ -332,6 +339,7 @@ const ru: Record<MessageKey, string> = {
   'uninstall.doneItemCaddyFiles': 'Файлы встроенного Caddy удалены',
   'uninstall.doneItemFirewall': 'Правила брандмауэра Windows, созданные LocOps, удалены',
   'uninstall.doneItemCa': 'Доверие локальному корневому сертификату Caddy отозвано',
+  'uninstall.doneItemManagedHosts': 'Управляемые записи LocOps удалены из файла hosts',
   'uninstall.doneItemAppDataRemoved':
     'База данных, настройки, темы, логи и бэкапы безвозвратно удалены',
   'uninstall.doneItemAppDataKept': 'Ваша база данных, настройки, темы и резервные копии сохранены',

@@ -115,6 +115,15 @@ pub fn app_data_dirs() -> Vec<PathBuf> {
 }
 
 #[must_use]
+pub fn inspect_managed_hosts_count() -> usize {
+    0
+}
+
+pub fn remove_managed_hosts_block() -> InstallerResult<usize> {
+    Ok(0)
+}
+
+#[must_use]
 pub fn inspect_uninstall_artifacts(install_dir: &Path) -> UninstallArtifactsInfo {
     UninstallArtifactsInfo {
         install_dir: install_dir.to_string_lossy().to_string(),
@@ -126,6 +135,7 @@ pub fn inspect_uninstall_artifacts(install_dir: &Path) -> UninstallArtifactsInfo
         has_firewall_rules: false,
         has_user_ca_cert: false,
         has_machine_ca_cert: false,
+        managed_hosts_entries: 0,
     }
 }
 

@@ -1453,4 +1453,17 @@ export const enUS: Record<string, string> = {
   'settings.storage.dbPath': 'Database Path',
   'settings.storage.storedEntities': 'Stored Entities',
   'settings.storage.storedEntitiesValue': '{projects} projects, {routes} routes',
+  'routes.addManagedHostsCheck': 'Add 127.0.0.1 {domain} to system hosts file',
+  'routes.addManagedHostsHint':
+    'Optional: writes into an isolated LocOps marker block (may require UAC elevation). External lines remain untouched.',
+  'routes.toast.hostsAdded': 'Added hosts entry for {domain} -> 127.0.0.1',
+  'routes.toast.hostsAlreadyExists': '{domain} already resolves to loopback in hosts',
+  'routes.toast.hostsConflict': 'Skipped adding {domain} to hosts: line {line} maps it to {ip}',
+  'routes.toast.hostsRemoved': 'Removed LocOps hosts entry for {domain}',
+  'routes.toast.hostsActionWarning': 'Could not update hosts file for {domain}: {reason}',
+  'routes.deleteManagedHostsCheck':
+    'Also remove 127.0.0.1 {domain} from LocOps-managed hosts entries',
+  'dns.hostsLocopsBadge': 'LocOps',
+  'dns.hostsAddManagedBtn': 'Add to hosts (LocOps)',
+  'dns.hostsRemoveManagedBtn': 'Remove from hosts',
 };

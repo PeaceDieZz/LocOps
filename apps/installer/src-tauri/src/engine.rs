@@ -457,6 +457,7 @@ where
     let needs_elevation = plan.is_all_users
         || plan.remove_caddy_service
         || plan.remove_firewall_rules
+        || plan.remove_managed_hosts_entries
         || (plan.revoke_local_ca && has_machine_ca);
 
     if needs_elevation && !is_process_elevated() {
@@ -635,6 +636,22 @@ where
             format!("Removed {removed_count} LocOps firewall rule(s).")
         };
         log(52, &step_fw, &fw_line);
+    }
+
+    if plan.remove_managed_hosts_entries {
+        let step_hosts = msg(
+            lang,
+            "Cleaning up LocOps-managed hosts entries...",
+            "Очистка управляемых записей LocOps в файле hosts...",
+        );
+        log(54, &step_hosts, &step_hosts);
+        let removed_hosts = system::remove_managed_hosts_block()?;
+        let hosts_line = if lang == "ru" {
+            format!("Удалено управляемых записей LocOps из hosts: {removed_hosts}.")
+        } else {
+            format!("Removed {removed_hosts} LocOps-managed hosts entry(ies).")
+        };
+        log(56, &step_hosts, &hosts_line);
     }
 
     let mut ca_clean = true;

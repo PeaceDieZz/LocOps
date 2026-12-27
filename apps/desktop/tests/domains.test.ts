@@ -226,4 +226,27 @@ describe('DomainService Reactive Operations', () => {
     expect(domainService.getCachedDiagnostic('borg.webdevs.fun')?.public_dns_via_doh).toBe(true);
     expect(domainService.isBatchRefreshing).toBe(false);
   });
+
+  it('validates local TLDs eligible for managed hosts entries strictly', async () => {
+    const { isEligibleForManagedHosts } = await import('../src/types/domain');
+    expect(isEligibleForManagedHosts('app.test')).toBe(true);
+    expect(isEligibleForManagedHosts('api.internal')).toBe(true);
+    expect(isEligibleForManagedHosts('my-app.local')).toBe(true);
+    expect(isEligibleForManagedHosts('nas.lan')).toBe(true);
+    expect(isEligibleForManagedHosts('svc.home.arpa')).toBe(true);
+
+    for (const rejected of [
+      'localhost',
+      'app.localhost',
+      'example.com',
+      '127.0.0.1',
+      'app.test.',
+      'my_app.test',
+      'https://app.test',
+      '*.app.test',
+      '',
+    ]) {
+      expect(isEligibleForManagedHosts(rejected)).toBe(false);
+    }
+  });
 });

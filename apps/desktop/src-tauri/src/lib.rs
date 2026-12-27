@@ -775,6 +775,7 @@ pub fn run() {
                     .with_session_token(helper_session_token),
             );
             app.manage(locops_platform::NativeHostsFileReader::new());
+            app.manage(locops_platform::ManagedHostsManager::new());
             app.manage(locops_platform::NativeDnsResolver::new());
             app.manage(locops_platform::NativeCaTrustAdapter::new());
             app.manage(locops_platform::NativeNetworkProbeAdapter::new());
@@ -916,6 +917,8 @@ pub fn run() {
             domains::domain_registry_sync_routes,
             domains::domain_diagnose,
             domains::domain_inspect_hosts_file,
+            domains::domain_hosts_upsert_entry,
+            domains::domain_hosts_remove_entry,
             routes::routes_list,
             routes::routes_get,
             routes::routes_create,

@@ -209,6 +209,10 @@ pub enum PrivilegedOperation {
         service_name: String,
         secret_id: String,
     },
+    /// Upserts `127.0.0.1 <domain>` into the isolated LocOps Managed Hosts block.
+    HostsEntryUpsert { domain: String },
+    /// Removes `<domain>` strictly from inside the isolated LocOps Managed Hosts block.
+    HostsEntryRemove { domain: String },
 }
 
 impl fmt::Debug for PrivilegedOperation {
@@ -302,6 +306,14 @@ impl fmt::Debug for PrivilegedOperation {
                 .debug_struct("ServiceSecretQuery")
                 .field("service_name", service_name)
                 .field("secret_id", secret_id)
+                .finish(),
+            Self::HostsEntryUpsert { domain } => f
+                .debug_struct("HostsEntryUpsert")
+                .field("domain", domain)
+                .finish(),
+            Self::HostsEntryRemove { domain } => f
+                .debug_struct("HostsEntryRemove")
+                .field("domain", domain)
                 .finish(),
         }
     }

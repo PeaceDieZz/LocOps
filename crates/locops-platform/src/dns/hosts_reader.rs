@@ -1,12 +1,14 @@
 //! Cross-platform read-only parser for system hosts files.
 
-use std::fs::File;
+use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use locops_core::domain::app_error::AppError;
-use locops_core::domain::dns::{HostsFileEntry, HostsFileInspection};
+use locops_core::domain::dns::{
+    HostsFileEntry, HostsFileInspection, MANAGED_HOSTS_END_MARKER, MANAGED_HOSTS_START_MARKER,
+};
 use locops_core::domain::models::DomainName;
 use locops_core::ports::HostsFilePort;
 
@@ -15,11 +17,7 @@ use locops_core::ports::HostsFilePort;
 pub fn default_hosts_path() -> PathBuf {
     #[cfg(windows)]
     {
-        if let Ok(system_root) = std::env::var("SystemRoot") {
-            PathBuf::from(system_root).join(r"System32\drivers\etc\hosts")
-        } else {
-            PathBuf::from(r"C:\Windows\System32\drivers\etc\hosts")
-        }
+        crate::windows::security::known_system32_dir().join(r"drivers\etc\hosts")
     }
     #[cfg(not(windows))]
     {
@@ -65,7 +63,20 @@ impl HostsFilePort for NativeHostsFileReader {
             return Ok(Vec::new());
         }
 
-        let file = File::open(&self.path).map_err(|e| {
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = opts.open(&self.path).map_err(|e| {
             AppError::io(format!(
                 "failed to open hosts file at '{}': {e}",
                 self.path.display()
@@ -74,14 +85,30 @@ impl HostsFilePort for NativeHostsFileReader {
 
         let reader = BufReader::new(file);
         let mut entries = Vec::new();
+        let mut in_managed_block = false;
 
         for (idx, line_res) in reader.lines().enumerate() {
             let line_num = idx + 1;
-            let line = line_res.map_err(|e| {
+            let raw_line = line_res.map_err(|e| {
                 AppError::io(format!(
                     "error reading line {line_num} from hosts file: {e}"
                 ))
             })?;
+            let line = if line_num == 1 {
+                raw_line.strip_prefix('\u{FEFF}').unwrap_or(&raw_line)
+            } else {
+                raw_line.as_str()
+            };
+
+            let trimmed_marker = line.trim();
+            if trimmed_marker == MANAGED_HOSTS_START_MARKER {
+                in_managed_block = true;
+                continue;
+            }
+            if trimmed_marker == MANAGED_HOSTS_END_MARKER {
+                in_managed_block = false;
+                continue;
+            }
 
             // Strip trailing comments starting with '#'
             let content = match line.find('#') {
@@ -107,6 +134,7 @@ impl HostsFilePort for NativeHostsFileReader {
                         ip,
                         hostname: trimmed,
                         line_number: line_num,
+                        is_locops_managed: in_managed_block,
                     });
                 }
             }

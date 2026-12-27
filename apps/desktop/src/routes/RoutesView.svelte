@@ -9,6 +9,7 @@
   import {
     Badge,
     Button,
+    Checkbox,
     CopyButton,
     EmptyState,
     Icon,
@@ -30,11 +31,14 @@
   import RoutePreviewModal from '../shared/routes/RoutePreviewModal.svelte';
   import type { Route } from '../types/route';
   import type { CertificateMetadata } from '../types/certificate';
+  import { isEligibleForManagedHosts } from '../types/domain';
 
   let searchQuery = $state('');
   let isRouteModalOpen = $state(false);
   let routeToEdit = $state<Route | null>(null);
   let routeToDelete = $state<Route | null>(null);
+  let hasManagedHostsOnDelete = $state(false);
+  let removeManagedHostsOnDelete = $state(false);
   let isDeletingRoute = $state(false);
   let isPreviewModalOpen = $state(false);
 
@@ -209,16 +213,41 @@
 
   function requestDeleteRoute(route: Route): void {
     routeToDelete = route;
+    hasManagedHostsOnDelete = false;
+    removeManagedHostsOnDelete = false;
+
+    const cleanDomain = route.domain.trim().toLowerCase();
+    const sharedByOtherRoute = routeService.routes.some(
+      (r) => r.id !== route.id && r.domain.trim().toLowerCase() === cleanDomain
+    );
+    if (!sharedByOtherRoute && isTauriEnvironment() && isEligibleForManagedHosts(cleanDomain)) {
+      const targetId = route.id;
+      void domainService
+        .inspectHostsFile(cleanDomain)
+        .then((insp) => {
+          if (
+            routeToDelete?.id === targetId &&
+            insp.matching_entries.some((entry) => entry.is_locops_managed)
+          ) {
+            hasManagedHostsOnDelete = true;
+            removeManagedHostsOnDelete = true;
+          }
+        })
+        .catch(() => {});
+    }
   }
 
   function cancelDeleteRoute(): void {
     if (isDeletingRoute) return;
     routeToDelete = null;
+    hasManagedHostsOnDelete = false;
+    removeManagedHostsOnDelete = false;
   }
 
   async function confirmDeleteRoute(): Promise<void> {
     if (!routeToDelete) return;
     const targetRoute = routeToDelete;
+    const shouldRemoveHosts = hasManagedHostsOnDelete && removeManagedHostsOnDelete;
     isDeletingRoute = true;
     try {
       await routeService.deleteRoute(targetRoute.id, true);
@@ -227,7 +256,24 @@
         targetRoute.domain,
         notificationService.settings.notify_project_events
       );
+      if (shouldRemoveHosts) {
+        try {
+          const res = await domainService.removeManagedHostsEntry(targetRoute.domain);
+          if (res.status.kind === 'removed') {
+            notificationService.success(t('routes.toast.hostsRemoved', { domain: res.domain }));
+          }
+        } catch (hostsErr: unknown) {
+          notificationService.warning(
+            t('routes.toast.hostsActionWarning', {
+              domain: targetRoute.domain,
+              reason: formatAppError(hostsErr),
+            })
+          );
+        }
+      }
       routeToDelete = null;
+      hasManagedHostsOnDelete = false;
+      removeManagedHostsOnDelete = false;
     } catch (e: unknown) {
       notificationService.error(t('routes.error.operationFailed'), formatAppError(e));
     } finally {
@@ -661,9 +707,21 @@
         size="sm"
         testId="delete-route-modal"
       >
-        <p class="m-0 text-[13px] leading-relaxed text-secondary-fg">
-          {t('routes.deleteConfirmDesc', { domain: routeToDelete.domain })}
-        </p>
+        <div class="flex flex-col gap-3">
+          <p class="m-0 text-[13px] leading-relaxed text-secondary-fg">
+            {t('routes.deleteConfirmDesc', { domain: routeToDelete.domain })}
+          </p>
+          {#if hasManagedHostsOnDelete}
+            <div
+              class="rounded-[var(--radius-sm)] border border-border-subtle bg-surface px-3 py-2"
+            >
+              <Checkbox
+                bind:checked={removeManagedHostsOnDelete}
+                label={t('routes.deleteManagedHostsCheck', { domain: routeToDelete.domain })}
+              />
+            </div>
+          {/if}
+        </div>
         {#snippet footer()}
           <Button variant="secondary" onclick={cancelDeleteRoute} disabled={isDeletingRoute}>
             {t('common.cancel')}

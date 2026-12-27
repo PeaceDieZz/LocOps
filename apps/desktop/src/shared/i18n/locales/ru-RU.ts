@@ -1472,4 +1472,18 @@ export const ruRU: Record<string, string> = {
   'settings.storage.dbPath': 'Путь к базе данных',
   'settings.storage.storedEntities': 'Сохранённые сущности',
   'settings.storage.storedEntitiesValue': 'Проектов: {projects}, маршрутов: {routes}',
+  'routes.addManagedHostsCheck': 'Добавить 127.0.0.1 {domain} в системный файл hosts',
+  'routes.addManagedHostsHint':
+    'Опционально: записывается в отдельный блок маркеров LocOps (может потребоваться UAC). Ваши остальные записи не затрагиваются.',
+  'routes.toast.hostsAdded': 'Запись hosts для {domain} -> 127.0.0.1 добавлена',
+  'routes.toast.hostsAlreadyExists': '{domain} уже привязан к 127.0.0.1 в файле hosts',
+  'routes.toast.hostsConflict':
+    'Пропущено добавление {domain} в hosts: строка {line} уже указывает на {ip}',
+  'routes.toast.hostsRemoved': 'Запись LocOps для {domain} удалена из hosts',
+  'routes.toast.hostsActionWarning': 'Не удалось обновить файл hosts для {domain}: {reason}',
+  'routes.deleteManagedHostsCheck':
+    'Также удалить 127.0.0.1 {domain} из управляемых записей LocOps в файле hosts',
+  'dns.hostsLocopsBadge': 'LocOps',
+  'dns.hostsAddManagedBtn': 'Добавить в hosts (LocOps)',
+  'dns.hostsRemoveManagedBtn': 'Удалить из hosts',
 };

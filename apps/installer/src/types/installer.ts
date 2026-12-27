@@ -22,6 +22,7 @@ export interface UninstallArtifactsInfo {
   hasFirewallRules: boolean;
   hasUserCaCert: boolean;
   hasMachineCaCert: boolean;
+  managedHostsEntries?: number;
 }
 
 export interface InstallerContextSnapshot {
@@ -56,6 +57,7 @@ export interface UninstallPlan {
   removeBundledCaddy: boolean;
   removeFirewallRules: boolean;
   revokeLocalCa: boolean;
+  removeManagedHostsEntries: boolean;
   language: InstallerLocale;
 }
 

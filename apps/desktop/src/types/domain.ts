@@ -163,6 +163,46 @@ export interface HostsFileEntry {
   ip: string;
   hostname: string;
   line_number: number;
+  is_locops_managed?: boolean;
+}
+
+export type HostsMutationStatus =
+  | {
+      kind:
+        'added' | 'already_managed' | 'already_exists_external_loopback' | 'removed' | 'not_found';
+    }
+  | {
+      kind: 'conflict_external_ip';
+      existing_ip: string;
+      line_number: number;
+    };
+
+export interface HostsMutationOutcome {
+  domain: string;
+  status: HostsMutationStatus;
+  hosts_path: string;
+  managed_count: number;
+}
+
+export const MANAGED_HOSTS_LOCAL_TLDS = [
+  '.local',
+  '.test',
+  '.internal',
+  '.lan',
+  '.home.arpa',
+] as const;
+
+export function isEligibleForManagedHosts(raw: string): boolean {
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned || /\s|[#*\\/]/.test(cleaned)) return false;
+  if (cleaned === 'localhost' || cleaned.endsWith('.localhost')) return false;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(cleaned) || cleaned.includes(':')) return false;
+  const rfc1123Label =
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+  if (!rfc1123Label.test(cleaned)) return false;
+  return MANAGED_HOSTS_LOCAL_TLDS.some(
+    (tld) => cleaned.endsWith(tld) && cleaned.length > tld.length
+  );
 }
 
 export interface HostsFileInspection {

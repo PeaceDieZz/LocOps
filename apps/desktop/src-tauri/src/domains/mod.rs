@@ -7,10 +7,11 @@ use locops_core::application::dns_service::{DnsDiagnosticService, DomainRegistry
 use locops_core::domain::app_error::AppError;
 use locops_core::domain::dns::{
     DnsDiagnosticResult, DomainRegistryEntry, EndpointProbeReport, HostsFileInspection,
+    HostsMutationOutcome,
 };
 use locops_core::domain::models::DomainName;
 use locops_core::ports::{DomainRepositoryPort, HostsFilePort, RouteRepositoryPort};
-use locops_platform::dns::{NativeDnsResolver, NativeHostsFileReader};
+use locops_platform::dns::{ManagedHostsManager, NativeDnsResolver, NativeHostsFileReader};
 use locops_platform::probe_upstream_target;
 use locops_storage::SqliteStorage;
 
@@ -186,6 +187,22 @@ pub fn handle_domain_inspect_hosts_file(
     }
 }
 
+/// Pure handler for inserting `127.0.0.1 <domain>` into the isolated LocOps `hosts` block.
+pub fn handle_domain_hosts_upsert(
+    hosts_manager: &ManagedHostsManager,
+    domain: &str,
+) -> Result<HostsMutationOutcome, AppError> {
+    hosts_manager.upsert_entry(domain)
+}
+
+/// Pure handler for removing `<domain>` strictly from the isolated LocOps `hosts` block.
+pub fn handle_domain_hosts_remove(
+    hosts_manager: &ManagedHostsManager,
+    domain: &str,
+) -> Result<HostsMutationOutcome, AppError> {
+    hosts_manager.remove_entry(domain)
+}
+
 // ---------------------------------------------------------------------------
 // Tauri IPC Commands
 // ---------------------------------------------------------------------------
@@ -277,6 +294,30 @@ pub async fn domain_inspect_hosts_file(
     .map_err(|e| AppError::internal(format!("Failed joining hosts inspection task: {e}")))?
 }
 
+#[cfg(not(test))]
+#[tauri::command]
+pub async fn domain_hosts_upsert_entry(
+    domain: String,
+    hosts_manager: tauri::State<'_, ManagedHostsManager>,
+) -> Result<HostsMutationOutcome, AppError> {
+    let manager = hosts_manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || handle_domain_hosts_upsert(&manager, &domain))
+        .await
+        .map_err(|e| AppError::internal(format!("Failed joining hosts upsert task: {e}")))?
+}
+
+#[cfg(not(test))]
+#[tauri::command]
+pub async fn domain_hosts_remove_entry(
+    domain: String,
+    hosts_manager: tauri::State<'_, ManagedHostsManager>,
+) -> Result<HostsMutationOutcome, AppError> {
+    let manager = hosts_manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || handle_domain_hosts_remove(&manager, &domain))
+        .await
+        .map_err(|e| AppError::internal(format!("Failed joining hosts removal task: {e}")))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,5 +397,28 @@ mod tests {
                 ep.target_error
             );
         }
+    }
+
+    #[test]
+    fn test_domain_hosts_upsert_and_remove_handlers() {
+        use locops_core::domain::dns::HostsMutationStatus;
+
+        let dir = tempdir().unwrap();
+        let hosts_path = dir.path().join("hosts");
+        std::fs::write(&hosts_path, "127.0.0.1 localhost\n").unwrap();
+        let manager = ManagedHostsManager::with_path(hosts_path.clone());
+
+        let upsert = handle_domain_hosts_upsert(&manager, "portal.local").expect("upsert");
+        assert_eq!(upsert.status, HostsMutationStatus::Added);
+        assert_eq!(upsert.managed_count, 1);
+
+        let remove = handle_domain_hosts_remove(&manager, "portal.local").expect("remove");
+        assert_eq!(remove.status, HostsMutationStatus::Removed);
+        assert_eq!(remove.managed_count, 0);
+
+        assert_eq!(
+            std::fs::read_to_string(&hosts_path).unwrap(),
+            "127.0.0.1 localhost\n"
+        );
     }
 }

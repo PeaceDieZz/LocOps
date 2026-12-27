@@ -781,6 +781,7 @@ impl MockHostsFileReader {
                 ip,
                 hostname: hostname.to_ascii_lowercase(),
                 line_number,
+                is_locops_managed: false,
             });
         }
     }

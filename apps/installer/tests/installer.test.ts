@@ -42,6 +42,7 @@ describe('Installer Localization & Wizard Invariants', () => {
       hasFirewallRules: true,
       hasUserCaCert: true,
       hasMachineCaCert: true,
+      managedHostsEntries: 2,
     };
     const plan = createSafeDefaultUninstallPlan(artifacts, 'ru');
     expect(plan.removeAppData).toBe(false);
@@ -49,6 +50,7 @@ describe('Installer Localization & Wizard Invariants', () => {
     expect(plan.removeBundledCaddy).toBe(false);
     expect(plan.removeFirewallRules).toBe(false);
     expect(plan.revokeLocalCa).toBe(false);
+    expect(plan.removeManagedHostsEntries).toBe(true);
 
     expect(canSubmitUninstall(false, false)).toBe(true);
     expect(canSubmitUninstall(true, false)).toBe(false);

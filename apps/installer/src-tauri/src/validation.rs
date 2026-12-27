@@ -44,6 +44,8 @@ pub struct UninstallArtifactsInfo {
     pub has_firewall_rules: bool,
     pub has_user_ca_cert: bool,
     pub has_machine_ca_cert: bool,
+    #[serde(default)]
+    pub managed_hosts_entries: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +86,8 @@ pub struct UninstallPlan {
     pub remove_bundled_caddy: bool,
     pub remove_firewall_rules: bool,
     pub revoke_local_ca: bool,
+    #[serde(default)]
+    pub remove_managed_hosts_entries: bool,
     pub language: String,
 }
 

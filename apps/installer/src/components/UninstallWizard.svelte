@@ -28,6 +28,7 @@
   let removeBundledCaddy = $state<boolean>(initial.removeBundledCaddy);
   let removeFirewallRules = $state<boolean>(initial.removeFirewallRules);
   let revokeLocalCa = $state<boolean>(initial.revokeLocalCa);
+  let removeManagedHostsEntries = $state<boolean>(initial.removeManagedHostsEntries);
 
   let step = $state<'confirm' | 'progress' | 'done'>('confirm');
   let progressPercent = $state<number>(0);
@@ -76,6 +77,7 @@
         removeBundledCaddy,
         removeFirewallRules,
         revokeLocalCa,
+        removeManagedHostsEntries,
         language: locale,
       });
     } catch (err) {
@@ -219,6 +221,26 @@
                   {t('uninstall.optCaTrustTitle')}
                 </div>
                 <div class="text-[13px] text-muted-fg">{t('uninstall.optCaTrustDesc')}</div>
+              </div>
+            </label>
+          {/if}
+
+          {#if (artifacts.managedHostsEntries ?? 0) > 0}
+            <label
+              class="flex cursor-pointer items-start gap-3 rounded-lg border border-border bg-surface p-3 hover:bg-surface-hover"
+            >
+              <input
+                type="checkbox"
+                bind:checked={removeManagedHostsEntries}
+                class="mt-0.5 h-4 w-4 accent-accent"
+              />
+              <div class="flex-1">
+                <div class="text-sm font-semibold text-foreground">
+                  {t('uninstall.optManagedHostsTitle', {
+                    count: artifacts.managedHostsEntries ?? 0,
+                  })}
+                </div>
+                <div class="text-[13px] text-muted-fg">{t('uninstall.optManagedHostsDesc')}</div>
               </div>
             </label>
           {/if}
@@ -367,6 +389,12 @@
                 <li class="flex items-center gap-2">
                   <CheckCircle2 class="h-3.5 w-3.5 shrink-0 text-success-fg" />
                   <span>{t('uninstall.doneItemCa')}</span>
+                </li>
+              {/if}
+              {#if removeManagedHostsEntries}
+                <li class="flex items-center gap-2">
+                  <CheckCircle2 class="h-3.5 w-3.5 shrink-0 text-success-fg" />
+                  <span>{t('uninstall.doneItemManagedHosts')}</span>
                 </li>
               {/if}
               <li

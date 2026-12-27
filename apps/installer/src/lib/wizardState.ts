@@ -51,6 +51,7 @@ export function createSafeDefaultUninstallPlan(
     removeBundledCaddy: false,
     removeFirewallRules: false,
     revokeLocalCa: false,
+    removeManagedHostsEntries: (artifacts.managedHostsEntries ?? 0) > 0,
     language,
   };
 }

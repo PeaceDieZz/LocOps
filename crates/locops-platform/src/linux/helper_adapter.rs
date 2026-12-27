@@ -11,6 +11,7 @@ use locops_core::ports::{HelperHealth, PrivilegedHelperPort};
 use super::firewall_manager::LinuxFirewallManager;
 use super::secret_delivery::LinuxServiceSecretManager;
 use super::service_manager::LinuxServiceManager;
+use crate::dns::ManagedHostsManager;
 use crate::helper::authorization::verify_session_token;
 use crate::helper::validator::RequestValidator;
 
@@ -29,6 +30,7 @@ pub struct LinuxPrivilegedHelperAdapter {
     service_manager: LinuxServiceManager,
     firewall_manager: LinuxFirewallManager,
     secret_manager: LinuxServiceSecretManager,
+    hosts_manager: ManagedHostsManager,
 }
 
 impl LinuxPrivilegedHelperAdapter {
@@ -41,6 +43,7 @@ impl LinuxPrivilegedHelperAdapter {
             service_manager: LinuxServiceManager::new(),
             firewall_manager: LinuxFirewallManager::new(),
             secret_manager: LinuxServiceSecretManager::new(),
+            hosts_manager: ManagedHostsManager::new(),
         }
     }
 
@@ -48,6 +51,13 @@ impl LinuxPrivilegedHelperAdapter {
     #[must_use]
     pub fn with_secret_base_dir(mut self, base_dir: std::path::PathBuf) -> Self {
         self.secret_manager = LinuxServiceSecretManager::with_base_dir(base_dir);
+        self
+    }
+
+    /// Configures a custom hosts file path (used for isolated integration testing).
+    #[must_use]
+    pub fn with_hosts_path(mut self, hosts_path: std::path::PathBuf) -> Self {
+        self.hosts_manager = ManagedHostsManager::with_path(hosts_path);
         self
     }
 
@@ -270,6 +280,30 @@ impl PrivilegedHelperPort for LinuxPrivilegedHelperAdapter {
                 ),
                 Err(err) => PrivilegedResponse::failure(request.id, err),
             },
+            PrivilegedOperation::HostsEntryUpsert { domain } => {
+                match self.hosts_manager.upsert_entry_direct(domain) {
+                    Ok(outcome) => PrivilegedResponse::success(
+                        request.id,
+                        None,
+                        Some(serde_json::to_value(outcome).unwrap_or_default()),
+                    ),
+                    Err(err) => {
+                        PrivilegedResponse::failure(request.id, map_hosts_app_error(err))
+                    }
+                }
+            }
+            PrivilegedOperation::HostsEntryRemove { domain } => {
+                match self.hosts_manager.remove_entry_direct(domain) {
+                    Ok(outcome) => PrivilegedResponse::success(
+                        request.id,
+                        None,
+                        Some(serde_json::to_value(outcome).unwrap_or_default()),
+                    ),
+                    Err(err) => {
+                        PrivilegedResponse::failure(request.id, map_hosts_app_error(err))
+                    }
+                }
+            }
         };
 
         Ok(response)
@@ -282,4 +316,13 @@ impl PrivilegedHelperPort for LinuxPrivilegedHelperAdapter {
             platform: PlatformKind::Linux,
         })
     }
+}
+
+fn map_hosts_app_error(err: AppError) -> HelperError {
+    use locops_core::domain::app_error::ErrorCategory;
+    let code = match err.category {
+        ErrorCategory::Validation => HelperErrorCode::InvalidArguments,
+        _ => HelperErrorCode::ExecutionFailed,
+    };
+    HelperError::new(code, err.message)
 }

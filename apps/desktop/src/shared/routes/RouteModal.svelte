@@ -3,13 +3,14 @@
   import { t, formatAppError, formatProbeMessage } from '../i18n/localizationService.svelte';
   import { Button, Checkbox, Icon, Modal, Select, Switch, Tooltip, cn } from '../ui';
   import { notificationService } from '../notifications/notificationService.svelte';
+  import { domainService } from '../domains/domainService.svelte';
   import { isLocalDomain, routeService, serializeTlsMode } from './routeService.svelte';
   import { certificateService } from '../certificates/certificateService.svelte';
   import { firewallService } from '../firewall/firewallService.svelte';
   import { projectService } from '../projects/projectService.svelte';
   import type { CertificateMetadata } from '../../types/certificate';
   import type { HeaderRule, Route, RouteDraft, TlsMode } from '../../types/route';
-  import type { Project } from '../../types/domain';
+  import { isEligibleForManagedHosts, type Project } from '../../types/domain';
 
   interface Props {
     open?: boolean;
@@ -38,6 +39,7 @@
   let autoApply = $state(true);
   let openCustomPort = $state(false);
   let customPort = $state(8080);
+  let addManagedHosts = $state(false);
 
   let isSubmitting = $state(false);
   let isOpeningGatewayPorts = $state(false);
@@ -51,6 +53,7 @@
 
   const isEditing = $derived(routeToEdit !== null);
   const domainIsLocal = $derived(isLocalDomain(domain));
+  const domainEligibleForHosts = $derived(isEligibleForManagedHosts(domain));
 
   function certMatchesDomain(cert: CertificateMetadata, rawDomain: string): boolean {
     const clean = rawDomain.trim().toLowerCase();
@@ -139,6 +142,7 @@
           openCustomPort = false;
           customPort = 8080;
         }
+        addManagedHosts = false;
         probeOutcome = null;
       } else if (draft) {
         domain = draft.domain;
@@ -150,6 +154,7 @@
         autoApply = true;
         openCustomPort = false;
         customPort = 8080;
+        addManagedHosts = false;
         probeOutcome = draft.initialProbe
           ? {
               reachable: draft.initialProbe.is_reachable,
@@ -167,6 +172,7 @@
         autoApply = true;
         openCustomPort = false;
         customPort = 8080;
+        addManagedHosts = false;
         probeOutcome = null;
       }
       validationError = null;
@@ -238,8 +244,38 @@
   }
 
   function appendSuffix(suffix: string): void {
-    const raw = domain.trim().replace(/\.(test|localhost|local|internal)$/, '');
+    const raw = domain.trim().replace(/\.(test|localhost|local|internal|lan|home\.arpa)$/, '');
     domain = `${raw || 'app'}.${suffix}`;
+  }
+
+  async function tryApplyManagedHosts(cleanDomain: string): Promise<void> {
+    if (!addManagedHosts || !isEligibleForManagedHosts(cleanDomain)) return;
+    try {
+      const res = await domainService.upsertManagedHostsEntry(cleanDomain);
+      if (res.status.kind === 'added') {
+        notificationService.success(t('routes.toast.hostsAdded', { domain: cleanDomain }));
+      } else if (
+        res.status.kind === 'already_managed' ||
+        res.status.kind === 'already_exists_external_loopback'
+      ) {
+        notificationService.info(t('routes.toast.hostsAlreadyExists', { domain: cleanDomain }));
+      } else if (res.status.kind === 'conflict_external_ip') {
+        notificationService.warning(
+          t('routes.toast.hostsConflict', {
+            domain: cleanDomain,
+            ip: res.status.existing_ip,
+            line: res.status.line_number,
+          })
+        );
+      }
+    } catch (hostsErr: unknown) {
+      notificationService.warning(
+        t('routes.toast.hostsActionWarning', {
+          domain: cleanDomain,
+          reason: formatAppError(hostsErr),
+        })
+      );
+    }
   }
 
   async function handleProbe(): Promise<void> {
@@ -336,6 +372,7 @@
           }
         }
         onsaved?.(updated);
+        await tryApplyManagedHosts(cleanDomain);
       } else {
         const created = await routeService.createRoute({
           projectId,
@@ -375,6 +412,7 @@
           }
         }
         onsaved?.(created);
+        await tryApplyManagedHosts(cleanDomain);
       }
 
       open = false;
@@ -479,6 +517,19 @@
           {/each}
         </div>
       </div>
+      {#if domainEligibleForHosts}
+        <div
+          class="flex flex-col gap-1 rounded-[var(--radius-sm)] border border-border-subtle bg-surface px-3 py-2.5"
+        >
+          <Checkbox
+            bind:checked={addManagedHosts}
+            label={t('routes.addManagedHostsCheck', { domain: domain.trim().toLowerCase() })}
+          />
+          <p class="m-0 pl-6 text-[11px] leading-snug text-muted-fg">
+            {t('routes.addManagedHostsHint')}
+          </p>
+        </div>
+      {/if}
     </div>
 
     <!-- Upstream Target with Probe Button -->
